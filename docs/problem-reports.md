@@ -17,11 +17,11 @@ handles reports from both platforms. Change the format only together with
 | `log.txt` | last 3000 lines of the watcher log | `~/Library/Logs/forti-auto-login.log` |
 | `settings.txt` | config file (masked), last used code's issued time, env overrides | `~/.forti-auto-login.conf`, `~/.forti-auto-login.last` |
 | `permissions.txt` | Accessibility state, live token-dialog probe | `AXIsProcessTrusted`, `token-dialog.applescript find` |
-| `browser.txt` | Chrome profiles (which one is the configured account, JavaScript-from-Apple-Events switch), Gmail tab titles, live Gmail probe | Chrome `Local State` and `Preferences`, `gmail-code.applescript` |
-| `vpn-client.txt` | FortiClient's VPN service state, the last 300 lines of its menu bar log (`fortitray.log`), its processes and the UI tree of each Forti* process (text fields masked) | `scutil --nc list`, `tail`, `ps`, `dump-ui.applescript` |
-| `network.txt` | VPN interface addresses, interfaces, default route | `ifconfig`, `route`, `scutil --nwi` |
+| `browser.txt` | Chrome profiles (which one is the configured account, JavaScript-from-Apple-Events switch), Gmail tabs (count, and whether each title names the account; titles are not copied, because an open mail puts its subject there), live Gmail probe | Chrome `Local State` and `Preferences`, `gmail-code.applescript` |
+| `vpn-client.txt` | FortiClient's VPN service state, the last 300 lines of its menu bar log (`fortitray.log`), its processes and the UI tree of each Forti* process (text fields masked; VPN user names masked, IPv4 addresses cut to their first two parts, host name removed) | `scutil --nc list`, `tail`, `ps`, `dump-ui.applescript` |
+| `network.txt` | VPN interface addresses, interfaces, default route (IPv4 addresses cut to their first two parts, host name removed) | `ifconfig`, `route`, `scutil --nwi` |
 | `app.txt` | bundle path, signature, Gatekeeper, every copy of the app, processes, login items, crash reports | `codesign`, `spctl`, `mdfind` |
-| `system.txt` | OS version, hardware, uptime, time zone, locale | `sw_vers`, `sysctl` |
+| `system.txt` | OS version, hardware, uptime, time zone, locale (no host name) | `sw_vers`, `sysctl` |
 | `description.txt` | what the user typed (only when they typed something) | report dialog |
 | `crashes/` | up to 3 newest crash reports of the app (only when present) | `~/Library/Logs/DiagnosticReports` |
 
@@ -70,8 +70,12 @@ Keys that do not apply on a platform are still written, with `not_applicable`.
 
 Never collected: one-time codes (masked to `******`, including old log lines),
 passwords, cookies, mail content. Email local parts are masked to first and last
-letter (`n***z@example.com`); compare addresses before masking (as the
-`MATCH` column in `browser.txt` does). Text field values in UI dumps are masked.
+letter (`n***z@example.com`, a one-letter local part becomes `*`); compare
+addresses before masking (as the `MATCH` column in `browser.txt` does). Text field
+values in UI dumps are masked. Also kept out: VPN user names (`Username: <masked>`),
+the Mac's host name (`<host>`), full IPv4 addresses (`10.212.x.x`), Gmail tab
+titles, Chrome profile display names, and all but the first letter of the macOS
+user name.
 
 ## Windows mapping (for the port)
 

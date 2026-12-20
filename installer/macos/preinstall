@@ -1,7 +1,11 @@
 #!/bin/bash
 # Runs as root before the files are copied: quit a running copy and its watcher,
 # so the bundle can be replaced and the new version starts clean.
-pkill -f "Forti Auto Login.app/Contents/MacOS/FortiAutoLogin" 2>/dev/null
-pkill -f "^/bin/bash .*forti-auto-login\.sh --watch$" 2>/dev/null
+# Only the copy of the user at the screen (who runs the installer): another
+# logged-in user's copy keeps running until they restart it.
+U="$(stat -f%Su /dev/console)"
+case "$U" in ""|root|loginwindow) U="" ;; esac
+pkill ${U:+-u "$U"} -f "Forti Auto Login.app/Contents/MacOS/FortiAutoLogin" 2>/dev/null
+pkill ${U:+-u "$U"} -f "^/bin/bash .*forti-auto-login\.sh --watch$" 2>/dev/null
 sleep 1
 exit 0

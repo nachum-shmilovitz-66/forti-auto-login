@@ -41,11 +41,21 @@ kv()      { printf '%s: %s\n' "$1" "$2" >> "$SUMMARY"; }
 finding() { printf -- '- %s\n' "$1" >> "$FINDINGS"; }
 section() { printf '\n==== %s ====\n' "$1"; }
 
-# email local parts -> first+last letter, one-time codes -> ******
+# email local parts -> first+last letter (single letters -> *), one-time codes
+# -> ******, VPN user names -> <masked>
 mask() {
-    sed -E -e 's/([A-Za-z0-9])[A-Za-z0-9._%+-]*([A-Za-z0-9])@([A-Za-z0-9-]+\.[A-Za-z0-9.-]*[A-Za-z])/\1***\2@\3/g' \
+    sed -E -e 's/([A-Za-z0-9])[A-Za-z0-9._%+-]*([A-Za-z0-9])@([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)/\1***\2@\3/g' \
+           -e 's/(^|[^A-Za-z0-9._%+*-])[A-Za-z0-9]@([A-Za-z0-9-]+)/\1*@\2/g' \
            -e 's/(got code )[0-9*]+/\1******/g' \
-           -e 's/([Aa][Uu][Tt][Hh][Cc][Oo][Dd][Ee]:? *)[0-9]{4,8}/\1******/g'
+           -e 's/([Aa][Uu][Tt][Hh][Cc][Oo][Dd][Ee] *:? *)[0-9]{4,8}/\1******/g' \
+           -e 's/([Uu]ser([Nn]ame)? *[:=] *)[^ ,;]+/\1<masked>/g'
+}
+# network details: IPv4 addresses keep their first two parts (enough to tell a
+# tunnel address from a home network), host names are dropped
+mask_net() {
+    sed -E -e 's/(^|[^0-9.])([0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}($|[^0-9.])/\1\2.x.x\3/g' \
+           -e 's/(^|[^0-9.])([0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}($|[^0-9.])/\1\2.x.x\3/g' \
+           -e "s/$(hostname -s 2>/dev/null | sed 's/[^A-Za-z0-9-]//g')/<host>/g"
 }
 
 # run "$@", killed after $1 seconds (macOS has no timeout(1)); 124 = timed out
@@ -78,11 +88,11 @@ kv os_version "$(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2
 kv arch "$(uname -m)"
 kv app_version "${VERSION:-unknown}"
 kv run_from "$([[ -n "${FAL_APP_PATH:-}" ]] && echo app || echo terminal)"
-kv user "$USER"
+kv user "$(mask <<< "${USER:0:1}@x" | cut -c1)***"
 
 {
     section "sw_vers";  sw_vers
-    section "uname";    uname -a
+    section "uname";    uname -srvm
     section "hardware"; sysctl -n hw.model machdep.cpu.brand_string 2>/dev/null
     section "uptime";   uptime
     section "time";     date; echo "TZ=$(readlink /etc/localtime 2>/dev/null | sed 's#.*zoneinfo/##')"
@@ -238,7 +248,7 @@ function run(argv) {
     var prefs = readJSON(base + '/' + dir + '/Preferences') || {};
     var local = (prefs.browser || {})[key], account = ((prefs.account_values || {}).browser || {})[key];
     var effective = account !== undefined ? account : local !== undefined ? local : false;
-    out.push([email && user.toLowerCase() === email ? 'MATCH' : '-', dir, cache[dir].name || '',
+    out.push([email && user.toLowerCase() === email ? 'MATCH' : '-', dir,
               user || '(not signed in)', 'js_from_apple_events=' + (effective ? 'on' : 'off') +
               ' (profile=' + local + ' account=' + account + ')'].join(' | '));
   }
@@ -263,19 +273,27 @@ fi
 TABS="skipped (Chrome not running)"; GMAIL="skipped"
 if [[ "$CHROME_RUNNING" == yes ]]; then
     cat > "$WORK/tabs.applescript" <<'OSA'
-tell application "Google Chrome"
-    set out to "windows: " & (count of windows) & linefeed
-    set wi to 0
-    repeat with w in windows
-        set wi to wi + 1
-        repeat with t in tabs of w
-            if (URL of t) starts with "https://mail.google.com/" then set out to out & "window " & wi & ": " & (title of t) & linefeed
+-- titles are not copied: with a mail open, the title is that mail's subject
+on run argv
+    set email to item 1 of argv
+    tell application "Google Chrome"
+        set out to "windows: " & (count of windows) & linefeed
+        set wi to 0
+        repeat with w in windows
+            set wi to wi + 1
+            repeat with t in tabs of w
+                if (URL of t) starts with "https://mail.google.com/" then
+                    set named to "no"
+                    if email is not "" and (title of t) contains email then set named to "yes"
+                    set out to out & "window " & wi & ": Gmail tab, title names the account: " & named & linefeed
+                end if
+            end repeat
         end repeat
-    end repeat
-    return out
-end tell
+        return out
+    end tell
+end run
 OSA
-    TABS="$(with_timeout 20 osascript "$WORK/tabs.applescript" 2>&1)"
+    TABS="$(with_timeout 20 osascript "$WORK/tabs.applescript" "${EMAIL:-}" 2>&1)"
     if [[ "$TABS" == *"timed out"* ]]; then kv browser_automation timeout
         finding "Talking to Chrome timed out; a pending 'Forti Auto Login wants to control Google Chrome' prompt may be waiting."
     elif denied "$TABS"; then kv browser_automation denied
@@ -336,7 +354,7 @@ fi
         with_timeout 30 osascript "$LIB/dump-ui.applescript" "$n" 2>&1 \
             | sed -E '/^ +AX(SecureTextField|TextField|TextArea) /s/\| value=[^|[:space:]][^|]*\|/| value=<masked> |/'
     done
-} 2>&1 | mask > "$R/vpn-client.txt"
+} 2>&1 | mask | mask_net > "$R/vpn-client.txt"
 
 # ---------------------------------------------------------------- network
 UTUN="$(utun_addrs)"
@@ -349,7 +367,7 @@ fi
     section "interfaces"; ifconfig -l
     section "default route"; route -n get default 2>&1 | grep -E 'gateway|interface'
     section "scutil --nwi"; scutil --nwi 2>&1
-} > "$R/network.txt"
+} | mask_net > "$R/network.txt"
 
 # ---------------------------------------------------------------- log
 if [[ -f "$LOG" ]]; then

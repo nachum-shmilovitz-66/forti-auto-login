@@ -42,13 +42,31 @@ CONNECT_TIMEOUT="${CONNECT_TIMEOUT:-90}"    # seconds to wait for the tunnel
 CLOSE_DELAY="${CLOSE_DELAY:-3}"             # seconds after connect before closing window
 LOG="${LOG:-$HOME/Library/Logs/forti-auto-login.log}"
 
+# Runs "$@" but kills it after $1 seconds (prints "[timed out after Ns]", returns
+# 124). No `timeout` binary on macOS. A hung System Events or Chrome call
+# otherwise stops the watcher for good, without a log line.
+with_timeout() {
+    local secs=$1 pid n=0; shift
+    "$@" & pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( n >= secs * 10 )); then
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+            echo "[timed out after ${secs}s]"; return 124
+        fi
+        sleep 0.1; n=$((n + 1))
+    done
+    wait "$pid"
+}
+
 log()    { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG" >&2; }
-notify() { osascript -e "display notification \"$1\" with title \"FortiClient auto-login\"" >/dev/null 2>&1; }
+# the text goes in as an argument, never into the AppleScript source
+notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "FortiClient auto-login"' -e 'end run' "$1" >/dev/null 2>&1; }
 
 AX_WARNED=0
 dialog_present() {
     local out
-    out="$(osascript "$LIB/token-dialog.applescript" find 2>&1)"
+    out="$(with_timeout 20 osascript "$LIB/token-dialog.applescript" find 2>&1)"
+    if [[ "$out" == "[timed out"* ]]; then log "dialog check: System Events did not answer in 20 s"; return 1; fi
     if [[ "$out" == *"assistive access"* || "$out" == *"not allowed"* || "$out" == *"(-1719)"* || "$out" == *"(-1743)"* ]]; then
         if (( AX_WARNED == 0 )); then
             log "cannot inspect windows: $out"
@@ -69,18 +87,28 @@ vpn_up() {
 }
 
 STATE="$HOME/.forti-auto-login.last"        # issued time of the last code used
+export FC_TAB_STATE="$HOME/.forti-auto-login.tab"   # id of the Chrome tab that worked last
+NO_TAB="ERR:no Gmail tab signed in as"
+OPEN_EVERY=30                               # seconds between attempts to open a Gmail tab
 fetch_code() {   # $1 = since (ISO-8601 UTC); prints the code, or returns 1 (no mail) / 2 (dialog gone)
     local since="$1" deadline=$(( $(date +%s) + MAIL_TIMEOUT )) res="" after tries=0
     after="$(cat "$STATE" 2>/dev/null || true)"
-    local may_open=1   # open a Gmail tab at most once per dialog, never when one exists
+    # open a Gmail tab only while none is signed in as the account, and at most
+    # every OPEN_EVERY seconds (Chrome may still be starting from the last try)
+    local may_open=1 last_open=0 prev="" now
     while (( $(date +%s) < deadline )); do
-        res="$(FC_MAY_OPEN=$may_open osascript "$LIB/gmail-code.applescript" "$since" "$GMAIL_ACCOUNT" "$GMAIL_DOMAIN" "$after" 2>&1)"
-        may_open=0; tries=$((tries + 1))
+        now=$(date +%s)
+        res="$(FC_MAY_OPEN=$may_open with_timeout 100 osascript "$LIB/gmail-code.applescript" "$since" "$GMAIL_ACCOUNT" "$GMAIL_DOMAIN" "$after" 2>&1)"
+        (( may_open )) && [[ "$res" == "$NO_TAB"* ]] && last_open=$now
+        tries=$((tries + 1))
         case "$res" in
             [0-9]*\|*) printf '%s' "${res#*|}" > "$STATE"; echo "${res%%|*}"; return 0 ;;
             none)      ;;
-            *)         log "gmail: $res" ;;
+            *)         [[ "$res" == "$prev" ]] || log "gmail: $res" ;;   # log each new error once
         esac
+        prev="$res"
+        may_open=0
+        [[ "$res" == "$NO_TAB"* ]] && (( $(date +%s) - last_open >= OPEN_EVERY )) && may_open=1
         # "none" = Gmail was read, but no unread AuthCode mail newer than since/after
         dialog_present || { log "dialog gone while waiting for mail (Gmail tries: $tries, last result: $res, last used code issued: ${after:-none})"; return 2; }
         sleep 3
@@ -108,8 +136,8 @@ handle_dialog() {
     if (( rc != 0 )); then
         log "no AuthCode mail within ${MAIL_TIMEOUT}s"; notify "No AuthCode mail found"; return 1
     fi
-    log "got code ${code:0:2}**** (issued $(cat "$STATE")), filling dialog"
-    if ! osascript "$LIB/token-dialog.applescript" fill "$code" >/dev/null 2>>"$LOG"; then
+    log "got code (issued $(cat "$STATE")), filling dialog"
+    if ! with_timeout 30 osascript "$LIB/token-dialog.applescript" fill "$code" >/dev/null 2>>"$LOG"; then
         log "failed to fill dialog"; notify "Failed to fill token dialog"; return 1
     fi
     local deadline=$(( $(date +%s) + CONNECT_TIMEOUT ))
@@ -123,7 +151,7 @@ handle_dialog() {
         notify "VPN did not connect"; return 1
     fi
     sleep "$CLOSE_DELAY"
-    log "VPN up, closing window: $(osascript "$LIB/close-main-window.applescript" 2>&1)"
+    log "VPN up, closing window: $(with_timeout 15 osascript "$LIB/close-main-window.applescript" 2>&1)"
     #notify "VPN connected"
 }
 
@@ -132,6 +160,8 @@ wait_for_dialog() {
 }
 
 mkdir -p "$(dirname "$LOG")"
+# keep the log small: the menu bar app and the problem report read it
+if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG") > 1048576 )); then mv -f "$LOG" "$LOG.1"; fi
 case "${1:-}" in
     --watch)
         log "watching for FortiClient token dialog (app ${FAL_APP_VERSION:-none}, macOS $(sw_vers -productVersion))"

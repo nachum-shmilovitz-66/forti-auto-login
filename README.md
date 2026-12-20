@@ -99,9 +99,12 @@ the right profile if needed.
 ```
 
 Compiles `app/FortiAutoLogin.swift` (needs Xcode command line tools) into
-`~/Applications/Forti Auto Login.app`: a shield icon in the menu bar that runs the
+`app/build/Release.noindex/Forti Auto Login.app`: a shield icon in the menu bar that runs the
 watcher as a child process. The script and `lib/` are copied inside the bundle, so
-the app is self-contained; rerun `make-app.sh` after editing the scripts. Filled shield = handling a dialog right now. Its menu
+the app is self-contained; rerun `make-app.sh` after editing the scripts. The build
+stays inside the project (the `.noindex` folder keeps it out of Spotlight), so the
+only copy on the Mac is the one `make-pkg.sh`'s installer puts in /Applications; to
+test a build without installing it, quit the installed app and open the build. Filled shield = handling a dialog right now. Its menu
 shows a short status (hover it for the last log line), FortiClient's connections
 (`Connect to <name>` for each, or `Disconnect <name>` while connected), an
 **Auto-Reconnect** switch, and offers Open Log, Restart Watcher, Settings…, Report a
@@ -167,7 +170,8 @@ the app's own grants. When the app itself does not start, run it from Terminal
 ```
 
 No codes, passwords, cookies or mail content are collected; email addresses are
-masked to first and last letter plus the domain. The file layout and summary keys
+masked to first and last letter plus the domain, and VPN user names, the host name,
+full IP addresses and Gmail tab titles are left out. The file layout and summary keys
 are in [docs/problem-reports.md](docs/problem-reports.md), which a Windows port must
 follow.
 
@@ -187,9 +191,21 @@ email, grant Accessibility plus the two Automation prompts, enable Chrome's "All
 JavaScript from Apple Events" in their Gmail profile, and add the app to Login
 Items. The installer is signed with the Developer ID Installer certificate and the
 app with Developer ID Application, so permission grants survive updates. It runs on
-Apple Silicon only, because the app is built for arm64. Without notarization macOS
-blocks the installer on first open; they get past it via System Settings > Privacy
-& Security > Open Anyway.
+Apple Silicon only, because the app is built for arm64. From 1.0.5 on the installer
+is notarized and stapled (`./make-pkg.sh --notarize`, keychain profile in
+`NOTARY_PROFILE`, default `rdpilot-notary`), so macOS opens it without the "could not
+be verified" block. The app is signed with the hardened runtime and the Apple Events
+entitlement (`app/FortiAutoLogin.entitlements`).
+
+## Tests
+
+```bash
+./tests/run-tests.sh
+```
+
+Offline unit tests of the scripts (config parsing, email check, time limits, Gmail
+feed parsing, JavaScript escaping, report masks, every script compiles). They do not
+drive Chrome, FortiClient or the app. Run them before every release.
 
 ## Releases
 
@@ -203,6 +219,7 @@ https://github.com/nachum-shmilovitz-66/forti-auto-login/releases.
 | 1.0.2   | 2026-09-27 | Fix: a Gmail tab that does not answer no longer blocks reading the code (10 s limit per tab, so the dialog is filled before it closes); problem reports saved to Downloads; no false "extra app copy" in reports. Installer (.pkg) instead of a DMG. |
 | 1.0.3   | 2026-09-28 | Connect FortiClient's connections from the menu, with the token dialog kept off-screen while it is filled in (FortiClient's own menu works as before); Auto-Reconnect switch (not after a disconnect by the user, only while logged in with the screen unlocked); Check for Updates, also daily, verifies the download's SHA-256 and Developer ID signature before opening Installer; the app you were in gets the focus back after the fill; fix: token dialogs with an unreadable element were missed; problem reports add the VPN connections and state, FortiClient's log, a stuck-session finding and the update status. |
 | 1.0.4   | 2026-10-21 | Opens at login by itself (macOS 13+), so it works again after a restart; Open at Login switch in the menu, and the app never re-adds itself after it was turned off; problem reports check Open at Login instead of System Events' login items. |
+| 1.0.5   | 2026-12-20 | Notarized installer. Gmail reading: tabs held by id (a tab closed during the scan no longer fails it), the real cause first ("no Gmail tab signed in as …"), Gmail reopened every 30 s while no tab for the account exists, the working tab and account remembered, each repeated error logged once. Reliability: every script call has a time limit; a crashed watcher restarts by itself; Restart and Quit stop the whole watcher, including a fill in progress; a dialog left off-screen comes back on quit and after a crash; the status reads only the end of the log, which rotates at 1 MB. Security: scripts get a fixed minimal environment; hardened runtime; the code goes only to a Fortinet process and is typed only while FortiClient is in front; updates are checked again right before they open; problem reports leave out VPN user names, host name, full IP addresses and Gmail tab titles; no code digits in the log. Unit tests in `tests/`. |
 
 To cut a new release: bump the patch number in `VERSION`, then
 
@@ -248,8 +265,16 @@ asset signed with the same Developer ID team as the app.
   state, and config files are created mode 600, and one-time codes are masked in the log.
 - An update is opened only after its SHA-256 matches GitHub's and its signature is a
   Developer ID Installer certificate of the running app's own team, so a changed or
-  foreign package is refused. Installer still asks for an admin password if needed.
+  foreign package is refused. It is downloaded into a folder only the user can open
+  (0700) and checked again right before it is opened. Installer still asks for an
+  admin password if needed.
+- The scripts run with the app's Accessibility and Automation grants, so they get a
+  fixed minimal environment, never the app's own: a `BASH_ENV`, exported bash
+  function or `PATH` set by another program (e.g. `launchctl setenv`) is not passed on.
+  The app has the hardened runtime, so no library can be injected into it.
+- The code is typed only into a window of a process with a Fortinet bundle id
+  (`com.fortinet.*`), and keystrokes are sent only while FortiClient is in front.
 - Any unread inbox mail whose subject is `AuthCode: nnnnnn` is accepted, sender not
   checked; a spoofed mail can make a login fail, not succeed.
-- Prefer a notarized installer (`./make-pkg.sh --notarize`) so users are not trained to
-  click "Open Anyway".
+- Release only notarized installers (`./make-pkg.sh --notarize`), so users are not
+  trained to click "Open Anyway".

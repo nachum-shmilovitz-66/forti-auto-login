@@ -2,7 +2,9 @@
 --   osascript token-dialog.applescript find          -> prints "found:<process>" or ""
 --   osascript token-dialog.applescript fill <code>   -> types code into the dialog, clicks OK
 -- The token dialog is a small window of a Forti* process containing the text
--- "Token Code" and one text field.
+-- "Token Code" and one text field. The process must also carry a Fortinet
+-- bundle id (com.fortinet.*): a program that merely names itself Forti...
+-- and shows a look-alike window must never receive the code.
 
 on findDialog()
 	set prefix to "Forti"
@@ -13,6 +15,14 @@ on findDialog()
 	tell application "System Events"
 		set procs to every process whose name begins with prefix
 		repeat with p in procs
+			set bid to ""
+			try
+				set bid to bundle identifier of p
+			end try
+			if bid is missing value then set bid to ""
+			if bid does not start with "com.fortinet." then
+				-- not FortiClient: skip it
+			else
 			repeat with w in windows of p
 				try
 					set hasText to false
@@ -36,6 +46,7 @@ on findDialog()
 					end if
 				end try
 			end repeat
+			end if
 		end repeat
 	end tell
 	return missing value
@@ -73,8 +84,10 @@ on run argv
 				set value of tf to code
 				set typed to true
 			end try
+			-- keystrokes go to whichever app is in front: type only when that is
+			-- FortiClient, so the code never lands in another app (a chat, a mail)
 			if not typed then
-				-- fallback: type it
+				if not (frontmost of process procName) then error "FortiClient is not in front; code not typed"
 				set focused of tf to true
 				keystroke "a" using command down
 				keystroke code
@@ -83,6 +96,7 @@ on run argv
 			try
 				click button "OK" of w
 			on error
+				if not (frontmost of process procName) then error "FortiClient is not in front; OK not pressed"
 				keystroke return
 			end try
 			try

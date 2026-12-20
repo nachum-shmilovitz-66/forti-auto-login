@@ -1,24 +1,28 @@
 #!/bin/bash
-# Builds "~/Applications/Forti Auto Login.app": a menu bar app (shield icon) that runs
+# Builds "app/build/Release.noindex/Forti Auto Login.app": a menu bar app (shield icon) that runs
 # the bundled forti-auto-login.sh --watch as a child process. Self-contained:
 # the script and lib/ are copied into Contents/Resources, so the app can be
 # moved or shipped in the installer (see make-pkg.sh). Menu: status, Open Log,
 # Restart Watcher, Quit. macOS asks for Accessibility / Automation permissions
 # once, under the name "Forti Auto Login". The app registers itself to open at login.
+# The build stays inside the project, never in an Applications folder: the only
+# copy on the Mac is the one the .pkg installs into /Applications. The .noindex
+# folder keeps Spotlight from listing the build as another copy of the app.
 set -eu
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP="$HOME/Applications/Forti Auto Login.app"
-VERSION="$(cat "$DIR/VERSION")"
 BUILD="$DIR/app/build"
+APP="$BUILD/Release.noindex/Forti Auto Login.app"
+VERSION="$(cat "$DIR/VERSION")"
 ID="com.nshmilovitz.fortiautologin"
 
-mkdir -p "$BUILD" "$HOME/Applications"
+mkdir -p "$BUILD"
 echo "compiling…"
 swiftc -O -swift-version 5 -framework AppKit -o "$BUILD/FortiAutoLogin" "$DIR/app/FortiAutoLogin.swift"
 
-# stop a running copy (and its watcher) before replacing the bundle
-pkill -f "Forti Auto Login.app/Contents/MacOS/FortiAutoLogin" 2>/dev/null || true
-pkill -f "^/bin/bash .*forti-auto-login\.sh --watch$" 2>/dev/null || true
+# stop the build copy (and its watcher) if it was started for a test; the
+# installed app in /Applications keeps running
+pkill -f "$APP/Contents/MacOS/FortiAutoLogin" 2>/dev/null || true
+pkill -f "^/bin/bash $APP/Contents/Resources/forti-auto-login\.sh --watch$" 2>/dev/null || true
 sleep 1
 
 rm -rf "$APP"
@@ -61,7 +65,17 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 IDS="$(security find-identity -v -p codesigning 2>/dev/null)"
 SIGN_ID="$(printf '%s' "$IDS" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
 [[ -z "$SIGN_ID" ]] && SIGN_ID="$(printf '%s' "$IDS" | grep -o '"Apple Development: [^"]*"' | head -1 | tr -d '"')"
-codesign --force --sign "${SIGN_ID:--}" --identifier "$ID" --timestamp=none "$APP" >/dev/null
+# Hardened runtime: no DYLD_INSERT_LIBRARIES or unsigned libraries in this
+# process, which holds Accessibility and Automation grants (macOS ties them to
+# this signature, so an injected library would get them too). Also what
+# notarization requires, with the secure timestamp.
+if [[ -n "$SIGN_ID" ]]; then
+    codesign --force --sign "$SIGN_ID" --identifier "$ID" --options runtime \
+        --entitlements "$DIR/app/FortiAutoLogin.entitlements" --timestamp "$APP" >/dev/null
+else
+    codesign --force --sign - --identifier "$ID" --timestamp=none "$APP" >/dev/null
+fi
 echo "signed as: ${SIGN_ID:-ad-hoc}"
 echo "built $APP (scripts bundled inside)"
-echo "start:  open -a \"Forti Auto Login\"      (quit from its menu bar icon)"
+echo "install: ./make-pkg.sh, then open the .pkg in dist/"
+echo "test without installing: quit the installed app first, then open \"$APP\""

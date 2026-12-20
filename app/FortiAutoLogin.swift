@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var reportItem: NSMenuItem!
     private var updateItem: NSMenuItem!
     private var watcher: Process?
+    private var watcherRestarts: [Date] = []   // automatic restarts after the watcher died
     private var timer: Timer?
     private var updateTimer: Timer?
     // the script and its lib/ are copied into Contents/Resources by make-app.sh;
@@ -71,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusLine.title = "Needs Accessibility permission (see menu)"
         }
 
+        rescueStrandedDialog()
         startWatcher()
         registerLoginItemOnce()
         // first run: no email yet -> open Settings right away
@@ -102,7 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
-    func applicationWillTerminate(_ note: Notification) { stopWatcher() }
+    func applicationWillTerminate(_ note: Notification) {
+        // a dialog parked off-screen would stay there with nobody to fill it
+        restoreDialog(because: "the app quit")
+        stopWatcher()
+    }
 
     // MARK: watcher process
 
@@ -115,21 +121,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [scriptPath, "--watch"]
-        p.environment = ProcessInfo.processInfo.environment.merging(["FAL_APP_VERSION": appVersion]) { $1 }
+        p.environment = childEnvironment(["FAL_APP_VERSION": appVersion])
         p.standardOutput = FileHandle.nullDevice   // the script keeps its own log file
         p.standardError = FileHandle.nullDevice
-        p.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.refresh() } }
+        p.terminationHandler = { [weak self] dead in
+            DispatchQueue.main.async { self?.watcherDied(dead) }
+        }
         do { try p.run(); watcher = p } catch { statusLine.title = "Failed to start: \(error.localizedDescription)" }
     }
 
-    private func stopWatcher() {
-        watcher?.terminate()
+    // The watcher exited on its own (stopWatcher clears `watcher` first, so a stop
+    // from this app never gets here). Restart it, but give up after 3 deaths in
+    // 10 minutes: then something is broken and a restart loop would only hide it.
+    private func watcherDied(_ dead: Process) {
+        guard watcher === dead else { refresh(); return }
         watcher = nil
-        let k = Process()
-        k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        k.arguments = ["-f", "^/bin/bash .*forti-auto-login\\.sh --watch$"]
-        try? k.run()
-        k.waitUntilExit()
+        watcherRestarts = watcherRestarts.filter { Date().timeIntervalSince($0) < 600 }
+        if watcherRestarts.count >= 3 {
+            appLog("menu: watcher stopped (exit \(dead.terminationStatus)) 3 times in 10 minutes; not restarting it. Use Restart Watcher.")
+            notify("The watcher keeps stopping. Use Restart Watcher, or Report a Problem.")
+            refresh()
+            return
+        }
+        watcherRestarts.append(Date())
+        appLog("menu: watcher stopped (exit \(dead.terminationStatus)); restarting it in 5 s")
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self, self.watcher == nil else { return }
+            self.startWatcher()
+            self.refresh()
+        }
+    }
+
+    // Stops the watcher and everything it started. Signalling only bash would
+    // leave a running `osascript ... fill` behind, which keeps typing into the
+    // dialog while a new watcher starts on the same dialog.
+    private func stopWatcher() {
+        var roots = pids(run: "/usr/bin/pgrep", ["-f", "^/bin/bash .*forti-auto-login\\.sh --watch$"])
+        if let w = watcher, w.isRunning { roots.append(w.processIdentifier) }
+        watcher = nil
+        var all: [Int32] = []
+        for r in Set(roots) { all += [r] + descendants(of: r) }
+        // children first is not needed: they are all collected before any dies,
+        // so none gets re-parented out of reach
+        for pid in Set(all) { kill(pid, SIGTERM) }
+    }
+
+    // The environment for the bash scripts: a fixed minimum, never this app's own.
+    // The scripts run with this app's Accessibility and Automation grants, so an
+    // inherited BASH_ENV, exported bash function (BASH_FUNC_*) or PATH set with
+    // `launchctl setenv` by any program of this user would run its code with them.
+    private func childEnvironment(_ extra: [String: String]) -> [String: String] {
+        let own = ProcessInfo.processInfo.environment
+        var env = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                   "HOME": NSHomeDirectory(),
+                   "LANG": "en_US.UTF-8"]
+        for key in ["USER", "LOGNAME", "TMPDIR", "__CF_USER_TEXT_ENCODING"] {
+            if let v = own[key] { env[key] = v }
+        }
+        return env.merging(extra) { $1 }
+    }
+
+    private func descendants(of pid: Int32, depth: Int = 0) -> [Int32] {
+        guard depth < 8 else { return [] }
+        let kids = pids(run: "/usr/bin/pgrep", ["-P", String(pid)])
+        return kids + kids.flatMap { descendants(of: $0, depth: depth + 1) }
+    }
+
+    private func pids(run tool: String, _ args: [String]) -> [Int32] {
+        let p = Process()
+        let out = Pipe()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let data = out.fileHandleForReading.readDataToEndOfFile()   // pgrep prints little; no deadlock
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { Int32($0) }
     }
 
     // MARK: menu
@@ -330,13 +399,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.runModal()
     }
 
+    // O_APPEND: the watcher appends to the same file (tee -a); seek-then-write
+    // could land on top of a line it wrote in between
     private func appLog(_ msg: String) {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        guard let h = FileHandle(forWritingAtPath: logPath) else { return }
-        h.seekToEndOfFile()
-        h.write(Data("\(f.string(from: Date())) \(msg)\n".utf8))
-        h.closeFile()
+        let fd = open(logPath, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let data = Array("\(f.string(from: Date())) \(msg)\n".utf8)
+        _ = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+    }
+
+    // last line of the log and its age, reading only the end of the file
+    // (refresh runs every 2 s on the main thread)
+    private func lastLogLine() -> (line: String, age: TimeInterval)? {
+        guard let h = FileHandle(forReadingAtPath: logPath) else { return nil }
+        defer { h.closeFile() }
+        let size = h.seekToEndOfFile()
+        h.seek(toFileOffset: size > 4096 ? size - 4096 : 0)
+        let text = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+        guard let line = text.split(separator: "\n").last else { return nil }
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: logPath)[.modificationDate] as? Date) ?? Date()
+        return (String(line), Date().timeIntervalSince(mtime))
     }
 
     // polls FortiTray every 0.1 s while a connect from this menu is under way
@@ -437,6 +522,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
+    // After a crash or a forced quit while the dialog was parked off-screen, the
+    // next launch finds it there: put it back in the middle of the main display.
+    private func rescueStrandedDialog() {
+        guard let w = tokenWindow(), let p = axPoint(w), let size = axSize(w),
+              let main = NSScreen.screens.first?.frame else { return }
+        let mainHeight = main.height
+        let onAny = NSScreen.screens.contains { s in
+            let r = CGRect(x: s.frame.minX, y: mainHeight - s.frame.maxY, width: s.frame.width, height: s.frame.height)
+            let i = r.intersection(CGRect(origin: p, size: size))
+            return !i.isNull && i.width * i.height > size.width * size.height * 0.5
+        }
+        guard !onAny else { return }
+        axSetPoint(w, CGPoint(x: (main.width - size.width) / 2, y: (mainHeight - size.height) / 3))
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+        appLog("menu: token dialog was off-screen at launch; moved it back")
+    }
+
     private func restoreDialog(because why: String) {
         guard let h = hidden else { return }
         hidden = nil
@@ -477,9 +579,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
+    // FortiClient's menu bar app: by name and by Fortinet's bundle id, so a
+    // program that only calls itself FortiTray is never treated as FortiClient
     private func fortiTray() -> NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first { $0.executableURL?.lastPathComponent == "FortiTray" }
+        NSWorkspace.shared.runningApplications.first {
+            $0.executableURL?.lastPathComponent == "FortiTray" && ($0.bundleIdentifier ?? "").hasPrefix("com.fortinet.")
+        }
     }
+
 
     private func tokenWindow() -> AXUIElement? {
         guard let pid = fortiTray()?.processIdentifier else { return nil }
@@ -884,7 +991,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let fm = FileManager.default
                 let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Forti Auto Login")
                 try? fm.removeItem(at: dir)   // earlier downloads
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                // private to this user (0700): nothing else may swap the package
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                       attributes: [.posixPermissions: 0o700])
                 let pkg = dir.appendingPathComponent("Forti Auto Login \(r.version).pkg")
                 try fm.moveItem(at: tmp, to: pkg)
                 do { try self.verifyPackage(pkg, r, team: team) } catch { try? fm.removeItem(at: pkg); throw error }
@@ -943,6 +1052,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if testAs != nil {
                 appLog("update: test mode (FALUpdateTestAs); not opening the installer")
                 return
+            }
+            // check the very file again right before it is opened: another program
+            // could have replaced it since the download was verified
+            if let team = ownTeamID() {
+                do { try verifyPackage(pkg, r, team: team) } catch {
+                    try? FileManager.default.removeItem(at: pkg)
+                    appLog("update: \(pkg.lastPathComponent) changed after it was checked; not opening it")
+                    return
+                }
             }
             appLog("update: opening the installer; it quits this app and starts \(r.version)")
             NSWorkspace.shared.open(pkg)
@@ -1004,14 +1122,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [collector]
-        p.environment = ProcessInfo.processInfo.environment.merging([
+        p.environment = childEnvironment([
             "FAL_APP_VERSION": appVersion,
             "FAL_APP_PATH": Bundle.main.bundlePath,
             "FAL_AX_TRUSTED": AXIsProcessTrusted() ? "1" : "0",
             "FAL_WATCHER_RUNNING": (watcher?.isRunning ?? false) ? "1" : "0",
             "FAL_OPEN_AT_LOGIN": loginItemSupported ? (openAtLogin ? "1" : "0") : "",
             "FAL_DESCRIPTION": description,
-        ]) { $1 }
+        ])
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -1057,7 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: settings (~/.forti-auto-login.conf, sourced by the script)
+    // MARK: settings (~/.forti-auto-login.conf, parsed by the script; never sourced)
 
     private func readConf() -> [String: String] {
         var out: [String: String] = [:]
@@ -1072,7 +1190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func writeConf(_ values: [String: String]) {
-        var lines = ["# written by Forti Auto Login Settings; sourced by forti-auto-login.sh"]
+        var lines = ["# written by Forti Auto Login Settings; read (not sourced) by forti-auto-login.sh"]
         for key in ["GMAIL_ACCOUNT", "VPN_IP_PREFIX", "AUTO_RECONNECT", "UPDATE_CHECK"] {
             let v = (values[key] ?? "").trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$", with: "")
@@ -1210,10 +1328,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         var last = ""
-        if let data = FileManager.default.contents(atPath: logPath),
-           let text = String(data: data, encoding: .utf8),
-           let line = text.split(separator: "\n").last {
-            last = String(line)
+        var logAge: TimeInterval = 0
+        if let (line, age) = lastLogLine() {
+            last = line
+            logAge = age
             if last.count > 20 { last = String(last.dropFirst(11)) }   // drop the date, keep HH:MM:SS
             if last.count > 90 { last = String(last.prefix(90)) + "…" }
         }
@@ -1221,7 +1339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let trusted = AXIsProcessTrusted()
         accessibilityItem.isHidden = trusted
         let hasEmail = isValidEmail(readConf()["GMAIL_ACCOUNT"] ?? "")
-        let busy = running && (last.contains("token dialog detected") || last.contains("got code"))
+        // a watcher that hangs writes nothing more; don't show "Filling in" forever
+        let busy = running && logAge < 180 && (last.contains("token dialog detected") || last.contains("got code"))
         // a failed attempt stays the last log line until the next dialog appears
         let failed = ["no AuthCode mail within", "failed to fill dialog", "code rejected",
                       "tunnel not up", "gave up: dialog closed", "cannot inspect windows"].contains { last.contains($0) }
