@@ -14,8 +14,9 @@ import CryptoKit
 import Network
 import Security
 import ServiceManagement
+import UserNotifications
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private var accessibilityItem: NSMenuItem!
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "About", action: #selector(showAbout), keyEquivalent: "")
         menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
         menu.delegate = self   // menuNeedsUpdate adds the VPN connections below the status
+        UNUserNotificationCenter.current().delegate = self   // a click on our notification comes here
         statusItem.menu = menu
         // a hung FortiClient must not freeze this app's Accessibility calls
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
@@ -784,12 +786,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appLog("auto-reconnect: try \(r.tries) failed; next try in \(Int(wait)) s")
     }
 
-    private func notify(_ text: String) {
+    // Notifications are posted as this app's own (UserNotifications), so a click
+    // comes back here: on an update notification it opens the update offer. A
+    // notification posted through osascript belongs to Script Editor, and
+    // clicking it opened Script Editor. macOS asks once whether the app may send
+    // notifications; when that is refused, osascript is still used.
+    private static let updateKind = "update"
+
+    private func notify(_ text: String, kind: String? = nil) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            DispatchQueue.main.async {
+                guard granted else { self.notifyViaOsascript(text); return }
+                let c = UNMutableNotificationContent()
+                c.title = "Forti Auto Login"
+                c.body = text
+                if let kind = kind { c.userInfo = ["kind": kind] }
+                center.add(UNNotificationRequest(identifier: kind ?? UUID().uuidString, content: c, trigger: nil)) { err in
+                    if err != nil { DispatchQueue.main.async { self.notifyViaOsascript(text) } }
+                }
+            }
+        }
+    }
+
+    private func notifyViaOsascript(_ text: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         p.arguments = ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"Forti Auto Login\"",
                        "-e", "end run", text]
         try? p.run()
+    }
+
+    // shown even though a menu bar app never counts as "in front"
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        let kind = response.notification.request.content.userInfo["kind"] as? String
+        done()   // now, not after the dialog: macOS waits for this answer
+        DispatchQueue.main.async {
+            if kind == AppDelegate.updateKind {
+                if let r = self.update, self.isNewer(r.version, than: self.currentVersion) {
+                    self.offerUpdate(r)
+                } else {
+                    NSWorkspace.shared.open(self.releasesPage)
+                }
+            }
+        }
     }
 
     // MARK: updates (GitHub releases of this repo; UPDATE_CHECK="0" in the config
@@ -804,7 +850,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let releasesAPI = URL(string: "https://api.github.com/repos/nachum-shmilovitz-66/forti-auto-login/releases/latest")!
     private let releasesPage = URL(string: "https://github.com/nachum-shmilovitz-66/forti-auto-login/releases")!
 
-    private struct Release { let version: String, notes: String, pkgURL: URL, sha256: String? }
+    // page: the release's own page on GitHub (html_url), for "View on GitHub"
+    private struct Release { let version: String, notes: String, pkgURL: URL, sha256: String?, page: URL }
     private struct UpdateError: LocalizedError {
         let text: String
         init(_ text: String) { self.text = text }
@@ -888,7 +935,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         var sha: String?
         if let d = pkg["digest"] as? String, d.hasPrefix("sha256:") { sha = String(d.dropFirst(7)).lowercased() }
-        return Release(version: version, notes: json["body"] as? String ?? "", pkgURL: link, sha256: sha)
+        return Release(version: version, notes: json["body"] as? String ?? "", pkgURL: link, sha256: sha,
+                       page: AppDelegate.releasePage(json["html_url"] as? String, list: releasesPage))
+    }
+
+    // the release page only when it is this repository's own; else the releases list
+    // (tests/run-tests.sh extracts and runs this function)
+    private static func releasePage(_ link: String?, list: URL) -> URL {
+        guard let p = link.flatMap({ URL(string: $0) }),
+              p.scheme == "https", p.host == "github.com", p.user == nil, p.port == nil,
+              p.path.hasPrefix(list.path + "/tag/"), !p.pathComponents.contains("..") else { return list }
+        return p
     }
 
     private func checkFinished(_ result: Result<Release, Error>, manual: Bool) {
@@ -925,7 +982,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // one notification per new version; the menu item stays until it is installed
                 d.set(r.version, forKey: "notifiedVersion")
                 appLog("update: \(r.version) is available (this is \(currentVersion))")
-                notify("Version \(r.version) is available. Pick Install Update in the menu.")
+                notify("Version \(r.version) is available. Click here, or pick Install Update in the menu.",
+                       kind: AppDelegate.updateKind)
             }
         }
         refreshUpdateItem()
@@ -947,7 +1005,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return text
     }
 
+    private var offerOpen = false
+
     private func offerUpdate(_ r: Release) {
+        // one offer at a time: the notification and the menu item both lead here
+        guard !offerOpen else { NSApp.activate(ignoringOtherApps: true); return }
+        offerOpen = true
+        defer { offerOpen = false }
         let a = NSAlert()
         a.messageText = "Forti Auto Login \(r.version) is available"
         let notes = releaseNotes(r.notes)
@@ -958,10 +1022,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Later")
         a.addButton(withTitle: "Skip This Version")
+        a.addButton(withTitle: "View on GitHub")   // the release page: notes, files, earlier versions
         NSApp.activate(ignoringOtherApps: true)
         switch a.runModal() {
         case .alertFirstButtonReturn:
             downloadUpdate(r)
+        case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
+            appLog("update: opening the release page of \(r.version)")
+            NSWorkspace.shared.open(r.page)
         case .alertThirdButtonReturn:
             UserDefaults.standard.set(r.version, forKey: "skippedVersion")
             update = nil

@@ -95,6 +95,28 @@ eq "VPN user name" "$(mask <<< 'Username: jdoe, Server: x')" "Username: <masked>
 eq "IPv4 keeps two parts" "$(mask_net <<< 'inet 10.212.134.7 gw 192.168.1.1')" "inet 10.212.x.x gw 192.168.x.x"
 eq "host name dropped" "$(mask_net <<< "host $(hostname -s)")" "host <host>"
 
+echo "release page link (releasePage in app/FortiAutoLogin.swift)"
+if command -v swiftc >/dev/null; then
+    { echo 'import Foundation'
+      sed -n '/private static func releasePage(/,/^    }$/p' "$DIR/app/FortiAutoLogin.swift" | sed 's/private static func/func/'
+      echo 'let list = URL(string: "https://github.com/o/r/releases")!'
+      echo 'for a in CommandLine.arguments.dropFirst() { print(releasePage(a, list: list).absoluteString) }'
+    } > "$T/main.swift"
+    list="https://github.com/o/r/releases"
+    if swiftc -swift-version 5 -o "$T/page" "$T/main.swift" 2>"$T/page.err"; then
+        eq "own release page is kept" "$("$T/page" "$list/tag/v1.2.3")" "$list/tag/v1.2.3"
+        for u in "http://github.com/o/r/releases/tag/v1" "https://evil.example/o/r/releases/tag/v1" \
+                 "https://github.com.evil.example/o/r/releases/tag/v1" "https://github.com@evil.example/o/r/releases/tag/v1" \
+                 "https://github.com/x/y/releases/tag/v1" "$list/tag/../../../../x/y" "file:///o/r/releases/tag/v1" ""; do
+            eq "falls back to the list: ${u:-(empty)}" "$("$T/page" "$u")" "$list"
+        done
+    else
+        bad "releasePage compiles" "$(head -3 "$T/page.err")"
+    fi
+else
+    echo "  skip  swiftc not installed"
+fi
+
 echo "scripts compile"
 for f in "$DIR"/lib/*.applescript; do
     osacompile -o "$T/c.scpt" "$f" 2>/dev/null && ok "$(basename "$f")" || bad "$(basename "$f")"

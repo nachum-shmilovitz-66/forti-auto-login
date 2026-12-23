@@ -123,8 +123,10 @@ and 2 min apart) and then gives up with a notification. Its log lines start with
 
 Updates: once a day (first a minute after launch) the app asks GitHub for the
 latest release of this repository. When it is newer, a notification appears once
-and the menu item turns into **Install Update X.Y.Z…**, which shows the release
-notes with Install, Later and Skip This Version. Install downloads the release's
+(clicking it opens the update offer; macOS asks once whether the app may send
+notifications) and the menu item turns into **Install Update X.Y.Z…**, which shows
+the release notes with Install, Later, Skip This Version and View on GitHub (opens
+the release's page in this repository). Install downloads the release's
 .pkg, checks it against GitHub's SHA-256 and that it is signed by a Developer ID
 Installer certificate of the same team as the running app, and opens it in
 Installer; the package quits the app and starts the new version. A copy that is not
@@ -220,6 +222,7 @@ https://github.com/nachum-shmilovitz-66/forti-auto-login/releases.
 | 1.0.3   | 2026-09-28 | Connect FortiClient's connections from the menu, with the token dialog kept off-screen while it is filled in (FortiClient's own menu works as before); Auto-Reconnect switch (not after a disconnect by the user, only while logged in with the screen unlocked); Check for Updates, also daily, verifies the download's SHA-256 and Developer ID signature before opening Installer; the app you were in gets the focus back after the fill; fix: token dialogs with an unreadable element were missed; problem reports add the VPN connections and state, FortiClient's log, a stuck-session finding and the update status. |
 | 1.0.4   | 2026-10-21 | Opens at login by itself (macOS 13+), so it works again after a restart; Open at Login switch in the menu, and the app never re-adds itself after it was turned off; problem reports check Open at Login instead of System Events' login items. |
 | 1.0.5   | 2026-12-20 | Notarized installer. Gmail reading: tabs held by id (a tab closed during the scan no longer fails it), the real cause first ("no Gmail tab signed in as …"), Gmail reopened every 30 s while no tab for the account exists, the working tab and account remembered, each repeated error logged once. Reliability: every script call has a time limit; a crashed watcher restarts by itself; Restart and Quit stop the whole watcher, including a fill in progress; a dialog left off-screen comes back on quit and after a crash; the status reads only the end of the log, which rotates at 1 MB. Security: scripts get a fixed minimal environment; hardened runtime; the code goes only to a Fortinet process and is typed only while FortiClient is in front; updates are checked again right before they open; problem reports leave out VPN user names, host name, full IP addresses and Gmail tab titles; no code digits in the log. Unit tests in `tests/`. |
+| 1.0.6   | 2026-12-24 | The update offer has a View on GitHub button that opens the release's page. Notifications from the app are its own: clicking "Version X is available" opens the update offer instead of Script Editor (macOS asks once whether the app may send notifications). Only one update offer opens at a time. Unit tests for the release page link. |
 
 To cut a new release: bump the patch number in `VERSION`, then
 
