@@ -34,7 +34,10 @@ on closeMenu(m)
 			try
 				perform action "AXCancel" of m
 			on error
-				key code 53 -- Escape
+				-- Escape goes to the app in front: only while the menu is open,
+				-- or it could cancel another app's dialog (another VPN's login)
+				tell process "FortiTray" to set isOpen to exists menu 1 of menu bar item 1 of menu bar 1
+				if isOpen then key code 53 -- Escape
 			end try
 		end tell
 	end timeout

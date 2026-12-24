@@ -37,9 +37,12 @@ attempt (from the log)` (log lines from the last token dialog on), `User descrip
 | `created` | ISO-8601 local time with offset |
 | `platform` | `macos` / `windows` |
 | `os_version`, `arch`, `app_version`, `user` | free text |
-| `checkpoint_version` | only when Check Point is installed, like the three below |
+| `checkpoint_version` | only when Check Point is installed, like the seven below |
+| `forticlient_not_used`, `checkpoint_not_used` | `1` / `0`: that VPN app is turned off in Settings |
 | `checkpoint_paused`, `checkpoint_dont_offer` | `1` / `0`: automatic login is paused; the user does not want to be asked (log lines start with `checkpoint:`) |
 | `checkpoint_auto_off` | `1` / `0`: Log in automatically is turned off in Settings |
+| `checkpoint_reconnect_off` | `1` / `0`: Reconnect when the VPN drops is turned off for Check Point |
+| `checkpoint_wanted` | `1` / `0`: the user last connected (`1`) or disconnected Check Point |
 | `checkpoint_off_networks` | how many networks are the user marked as the office |
 | `run_from` | `app` (probes use the app's permissions) / `terminal` |
 | `watcher_processes` | count; anything but 1 is a problem |
@@ -47,7 +50,7 @@ attempt (from the log)` (log lines from the last token dialog on), `User descrip
 | `login_item` | `yes` / `no` / `unknown`: starts at login |
 | `app_quarantined`, `app_path`, `app_signature`, `app_copies` | signature: signer name, `ad-hoc`, `unsigned` |
 | `email_configured` | `valid` / `invalid` / `missing`, plus the masked address |
-| `vpn_ip_prefix` | the prefix, or `(any new utun address)` |
+| `vpn_ip_prefix` | the prefix, or `(any new utun address)`: any FortiClient connection |
 | `auto_reconnect` | `on` / `off`: Reconnect when the VPN drops, in Settings (log lines start with `auto-reconnect:`) |
 | `update_check` | `on` / `off`: the daily check for a newer release on GitHub (Settings) |
 | `latest_version` | newest release found by the app's last update check, with its time, or `unknown` (log lines start with `update:`) |

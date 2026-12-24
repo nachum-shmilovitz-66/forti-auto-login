@@ -45,6 +45,41 @@ eq "passes the output of a quick command" "$(with_timeout 5 echo hi)" "hi"
 eq "keeps the exit status" "$(with_timeout 5 bash -c 'exit 3'; echo $?)" "3"
 eq "env set before it reaches the command" "$(FOO=bar with_timeout 5 bash -c 'echo $FOO')" "bar"
 
+echo "after OK in the FortiClient dialog (await_tunnel)"
+eval "$(fn await_tunnel "$DIR/vpn-auto-login.sh")"
+# each step of the script is one look at the dialog: d = open, - = closed; the tunnel comes up at step UP
+tunnel() { ( CONNECT_TIMEOUT="$3" UP="$2" looks="$1" n=0
+    vpn_up() { (( n >= UP )); }
+    dialog_present() { local c="${looks:n:1}"; n=$((n + 1)); [[ "$c" == d ]]; }
+    sleep() { :; }
+    await_tunnel; echo $? ); }
+eq "connected" "$(tunnel ---- 3 30)" "0"
+eq "the same dialog still open: rejected" "$(tunnel d 9 30)" "1"
+eq "closed, then a new dialog: the next login" "$(tunnel --d 9 30)" "2"
+eq "nothing happens: no tunnel" "$(tunnel "" 999999999 1)" "3"
+
+echo "dialogs announced by the menu bar app (next_dialog)"
+eval "$(fn next_dialog "$DIR/vpn-auto-login.sh")"
+# prints the number of each dialog handled; $2 = what dialog_present answers, one letter per call
+said() { ( HANDLED=0 looks="$2" n=0
+    dialog_present() { local c="${looks:n:1}"; n=$((n + 1)); [[ "$c" == d ]]; }
+    exec 3< <(printf "$1"); while next_dialog; do printf '%s ' "$HANDLED"; done; echo end ); }
+eq "each dialog is handled once" "$(said 'dialog 1\ndialog 1\ndialog 1\ndialog 2\ndialog 2\n' dddd)" "1 2 end"
+eq "a dialog that closed meanwhile is skipped" "$(said 'dialog 1\ndialog 2\n' -d)" "2 end"
+eq "looked at again when the check failed once" "$(said 'dialog 1\ndialog 1\n' -d)" "1 end"
+eq "other text is ignored" "$(said 'x\ndialog a[$(touch /dev/null)]\ndialog\ndialog 08\n' dddd)" "8 end"
+mkdir -p "$T/w"; ( sleep 1 ) | HOME="$T/w" LOG="$T/w/log" FAL_DIALOGS=stdin /bin/bash "$DIR/vpn-auto-login.sh" --watch 2>/dev/null
+eq "the script ends with the app" "$?" "0"
+
+echo "connected means FortiClient's own connection (vpn_up)"
+eval "$(fn vpn_up "$DIR/vpn-auto-login.sh")"
+up() { ( VPN_IP_PREFIX="" BASELINE=""
+    eval "scutil() { printf '%s\n' '* ($1)  A1 VPN (com.fortinet.forticlient.macos.vpn)' '* (Connected)  B2 VPN (com.checkpoint.CheckPoint-VPN.app)'; }"
+    utun_addrs() { echo "utun9 192.0.2.7"; }
+    vpn_up && echo yes || echo no ); }
+eq "Check Point connecting meanwhile does not count" "$(up Disconnected)" "no"
+eq "FortiClient connected" "$(up Connected)" "yes"
+
 echo "notify text stays data"
 eval "$(sed -n '/^notify()/p' "$DIR/vpn-auto-login.sh")"
 grep -q "item 1 of argv" <<< "$(declare -f notify)" && ok "notify passes the text as an argument" || bad "notify passes the text as an argument"
@@ -121,7 +156,7 @@ fi
 
 echo "Check Point rules (app/CheckPointPolicy.swift)"
 if command -v swiftc >/dev/null; then
-    mkdir -p "$T/cp"; cp "$DIR/app/CheckPointPolicy.swift" "$DIR/app/OfficeNetwork.swift" "$T/cp/"
+    mkdir -p "$T/cp"; cp "$DIR/app/CheckPointPolicy.swift" "$DIR/app/OfficeNetwork.swift" "$DIR/app/FortiLog.swift" "$DIR/app/SettingsRules.swift" "$T/cp/"
     cat > "$T/cp/main.swift" <<'SWIFT'
 import Foundation
 let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -203,6 +238,59 @@ let sites = CheckPointSite.parse(info)
 same("trac info: names", sites.map { $0.name }.joined(separator: ","), "Old VPN,Work VPN")
 same("trac info: the connected one", CheckPointSite.main(sites).map { "\($0.name) \($0.connected)" }, "Work VPN true")
 same("trac info: idle, the active one", CheckPointSite.main(CheckPointSite.parse(info.replacingOccurrences(of: "status: Connected", with: "status: Idle"))).map { "\($0.name) \($0.connected)" }, "Work VPN false")
+p = CheckPointPolicy(); _ = go(.ready, 0); _ = go(.none, 20)
+same("a cancelled login is not a failed one", "\(p.cancelled(now: t0.addingTimeInterval(28)))", "true")
+check("the dialog after a cancelled login: fills", [go(.ready, 28)], [.fill])
+_ = go(.none, 40); same("cancelled twice in a row: still fine", "\(p.cancelled(now: t0.addingTimeInterval(50)))", "true")
+_ = go(.ready, 50); _ = go(.none, 60)
+same("cancelled a third time: the usual rule", "\(p.cancelled(now: t0.addingTimeInterval(70)))", "false")
+check("and then it pauses and asks", [go(.ready, 70)], [.pause])
+let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+func at(_ s: String) -> Date { df.date(from: s)! }
+let cut = "[24 Dec 18:16:02] Starting new connection (0x2)\n[24 Dec 18:16:24] Disconnect initiated by user\n[24 Dec 18:16:24] User cancelled the connection\n[24 Dec 18:16:30] Client state is idle\n"
+func yes(_ name: String, _ got: Bool, _ want: Bool) { same(name, "\(got)", "\(want)") }
+yes("Check Point's log: cancelled", CheckPointHistory.cancelled(cut, since: at("2026-12-24 18:16:02")), true)
+yes("Check Point's log: an older cancel does not count", CheckPointHistory.cancelled(cut, since: at("2026-12-24 18:16:25")), false)
+yes("Check Point's log: a year-old cancel does not count", CheckPointHistory.cancelled(cut, since: at("2027-12-24 18:20:00")), false)
+yes("Check Point's log: refused is never cancelled", CheckPointHistory.cancelled(cut + "[24 Dec 18:16:31] IKE connection failed, error code=-1000. Reason: Access denied - wrong user name or password \n", since: at("2026-12-24 18:16:02")), false)
+yes("Check Point's log: over New Year", CheckPointHistory.cancelled("[1 Jan 00:00:10] User cancelled the connection", since: at("2026-12-31 23:59:50")), true)
+yes("Check Point's log: a logoff is not the user's disconnect", CheckPointHistory.userEnded("[24 Dec 18:11:28] logoff event, state connected, disconnecting user\n", since: at("2026-12-24 14:00:00")), false)
+yes("Check Point's log: disconnected by the user", CheckPointHistory.userEnded(cut, since: at("2026-12-24 14:00:00")), true)
+same("Check Point's log: trac's own lines are no news", CheckPointHistory.lastEvent(cut), "[24 Dec 18:16:24] User cancelled the connection")
+var k = CheckPointKeep()
+k.down(now: t0); yes("reconnect: never connected, stays off", k.isDue(now: t0 + 60), false)
+k.connected(); k.down(now: t0)
+yes("reconnect: not at once", k.isDue(now: t0 + 5), false)
+yes("reconnect: 10 s after a drop", k.isDue(now: t0 + 10), true)
+k.trying(); k.down(now: t0 + 20)
+yes("reconnect: one try per drop", k.isDue(now: t0 + 600), false)
+k.connected(); k.down(now: t0 + 700); yes("reconnect: again after the next drop", k.isDue(now: t0 + 710), true)
+k.changing(); yes("reconnect: not while Check Point reconnects by itself", k.isDue(now: t0 + 720), false)
+k.connected(); k.userDisconnects(); k.down(now: t0 + 800); yes("reconnect: not after Disconnect", k.isDue(now: t0 + 900), false)
+k = CheckPointKeep(wanted: true); k.down(now: t0); yes("reconnect: remembered over a restart", k.isDue(now: t0 + 10), true)
+let head = "20261224 18:16:42.298 TZ=+0200 [FortiTray:INFO] VpnManager.swift:1192 VPN connecting\n"
+let tail = "20261224 18:18:06.053 TZ=+0200 [FortiTray:DEBG] VpnManager.swift:1021 On VPN disconnected\n"
+let t1 = at("2026-12-24 18:16:39")
+func ended(_ name: String, _ text: String, _ want: FortiLog.End?) { same("FortiClient's log: " + name, "\(String(describing: FortiLog.end(text, since: t1)))", "\(String(describing: want))") }
+ended("still waiting for the code", head, nil)
+ended("cancelled", head + "20261224 18:18:05.997 TZ=+0200 [FortiTray:INFO] VpnManager.swift:3379 Notification: Login canceled\n" + tail, .cancelled)
+ended("refused", head + "20261224 18:18:05.917 TZ=+0200 [FortiTray:INFO] VpnManager.swift:1151 VPN disconnected because of error: Login failed. Permission denied.\n" + tail, .failed("Login failed. Permission denied."))
+ended("a new login after a failed one", head + tail + head.replacingOccurrences(of: "18:16:42", with: "18:19:05"), nil)
+ended("the end of an earlier login", tail.replacingOccurrences(of: "18:18:06", with: "18:16:40"), nil)
+func order(_ last: String?) -> String { FortiProfiles.order(["Test 4", "Test 3", "test 1", "Test 2"], last: last).joined(separator: ",") }
+same("FortiClient's menu: the last connection first", order("Test 3"), "Test 3,test 1,Test 2,Test 4")
+same("FortiClient's menu: no last connection", order(nil), "test 1,Test 2,Test 3,Test 4")
+same("FortiClient's menu: a deleted last connection", order("Gone"), "test 1,Test 2,Test 3,Test 4")
+same("Settings opens on FortiClient while the address is missing", SettingsRules.firstTab(["General", "FortiClient"], last: "General", needsEmail: true), "FortiClient")
+same("Settings opens on the last tab", SettingsRules.firstTab(["General", "FortiClient", "Check Point"], last: "Check Point", needsEmail: false), "Check Point")
+same("Settings: a tab that is gone", SettingsRules.firstTab(["General", "FortiClient"], last: "Check Point", needsEmail: false), "General")
+var restart = ScriptRestart()
+same("no changed setting, no restart", String(restart.now(loginRunning: false)), "false")
+restart.settingChanged()
+same("a changed setting waits for the login", String(restart.now(loginRunning: true)), "false")
+same("and restarts after it", String(restart.now(loginRunning: false)), "true")
+restart.started()
+same("once", String(restart.now(loginRunning: false)), "false")
 same("trac info: nothing usable", CheckPointSite.main(CheckPointSite.parse("Service is not running"))?.name, nil)
 SWIFT
     if swiftc -swift-version 5 -o "$T/cp/run" "$T/cp/"*.swift 2>"$T/cp/err"; then
@@ -213,11 +301,27 @@ SWIFT
 else
     echo "  skip  swiftc not installed"
 fi
+echo "Settings window (app/SettingsWindow.swift), changes without a Save button"
+if command -v swiftc >/dev/null; then
+    if swiftc -swift-version 5 -parse-as-library -o "$T/settings" "$DIR/tests/settings-window.swift" "$DIR/app/SettingsWindow.swift" "$DIR/app/SettingsRules.swift" 2>"$T/settings.err"; then
+        while IFS='|' read -r r name; do [[ "$r" == ok ]] && ok "$name" || bad "$name"; done < <("$T/settings" 2>/dev/null || echo "bad|the test ended early")
+    else
+        bad "Settings window compiles" "$(grep error "$T/settings.err" | head -3)"
+    fi
+else
+    echo "  skip  swiftc not installed"
+fi
 # the password must never reach a command line, a file, the log or a notification
 eq "Check Point code starts no program and writes no file" \
     "$(grep -cE 'Process\(\)|osascript|write\(to|FileHandle|NSPasteboard' "$DIR/app/CheckPoint.swift")" "0"
 eq "the part that runs Check Point's tool never touches the password" \
     "$(grep -cE 'Keychain\.|SecItem|password: ' "$DIR/app/CheckPointTool.swift")" "0"
+
+eq "both checks for the token dialog accept only Fortinet's programs" "$(grep -c 'com\.fortinet\.' "$DIR/lib/token-dialog.applescript" | sed 's/[1-9].*/yes/')$(sed -n '/func lookForTokenDialog/,/^    }/p' "$DIR/app/VPNAutoLogin.swift" | grep -c 'hasPrefix("com.fortinet.")')" "yes1"
+guarded() { sed -n "/func $1/,/^    }/p" "$DIR/app/$2" | grep -c "guard $3"; }
+eq "a VPN app turned off in Settings is left alone" "$(guarded 'lookForTokenDialog()' VPNAutoLogin.swift fortiChosen)$(guarded 'checkAutoReconnect()' VPNAutoLogin.swift fortiChosen)$(guarded 'menuNeedsUpdate(' VPNAutoLogin.swift fortiChosen)$(guarded 'tick(userPresent' CheckPoint.swift chosen)" "1111"
+eq "the menu item is called Restart Code Filling everywhere" "$(cat "$DIR"/app/*.swift "$DIR"/lib/* "$DIR"/docs/*.md "$DIR/installer/macos/readme.html" | grep -c "Restart Watcher")" "0"
+eq "no popup stops the rest of the app (runModal)" "$(grep -hE 'runModal\(' "$DIR"/app/*.swift | grep -vcE '^ *//')" "0"
 
 echo "scripts compile"
 for f in "$DIR"/lib/*.applescript; do

@@ -96,11 +96,14 @@ final class CheckPointLogin {
     private var askedUntil = Date.distantPast      // Connect was picked in the menu: fill in, wherever this is
     private var leftAlone = Date.distantPast       // Disconnect was picked: do not log in again by ourselves
     private var pressed = false
+    private var keep: CheckPointKeep
+    private var historySeen: Date?, lastEvent: String?, lookAgain = Date.distantPast
     private var sawDialog = false
 
     init(log: @escaping (String) -> Void, notify: @escaping (String) -> Void) {
         self.log = log
         self.notify = notify
+        keep = CheckPointKeep(wanted: store.bool(forKey: "checkPointWanted"))
         // kept across restarts: a restart must not turn into one more try
         let last = store.double(forKey: "checkPointLastTry")
         policy = CheckPointPolicy(paused: store.bool(forKey: "checkPointPaused"),
@@ -108,11 +111,29 @@ final class CheckPointLogin {
     }
 
     var installed: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: CheckPointLogin.bundleID) != nil }
+    // Settings: whether this app looks after Check Point at all
+    var chosen: Bool {
+        get { !store.bool(forKey: "useCheckPointOff") }
+        set {
+            store.set(!newValue, forKey: "useCheckPointOff")
+            log("checkpoint: " + (newValue ? "used" : "not used") + ", as set in Settings")
+            if !newValue {   // chosen again later, it must not connect by itself
+                keep.userDisconnects()
+                store.set(false, forKey: "checkPointWanted")
+            }
+        }
+    }
+    var inUse: Bool { installed && chosen }
     var paused: Bool { policy.paused && hasPassword }
 
     var automatic: Bool {
         get { !store.bool(forKey: "checkPointAutoOff") }
         set { store.set(!newValue, forKey: "checkPointAutoOff"); log("checkpoint: automatic login " + (newValue ? "on" : "off")) }
+    }
+
+    var reconnects: Bool {
+        get { !store.bool(forKey: "checkPointReconnectOff") }
+        set { store.set(!newValue, forKey: "checkPointReconnectOff"); log("checkpoint: reconnecting " + (newValue ? "on" : "off")) }
     }
 
     // for the menu's section title
@@ -130,6 +151,13 @@ final class CheckPointLogin {
         CheckPointTool.run(["info"]) { ok, out in
             self.site = ok ? CheckPointSite.main(CheckPointSite.parse(out)) : nil
             if self.site?.connected ?? false, self.policy.lastTry != nil { self.policy.wentThrough(); self.persist() }
+            if let s = self.site {
+                if s.connected {
+                    self.keep.connected()
+                    self.store.set(Date().timeIntervalSince1970, forKey: "checkPointLastUp")
+                } else if s.changing { self.keep.changing() } else { self.keep.down(now: Date()) }
+                self.store.set(self.keep.wanted, forKey: "checkPointWanted")
+            }
             done?()
         }
     }
@@ -143,12 +171,45 @@ final class CheckPointLogin {
         }
     }
 
+    // follows Check Point's state through its log, and connects again after a drop, as the
+    // user last chose; from the main timer
+    private func keepConnected(_ userPresent: Bool, _ networkUp: Bool) {
+        let now = Date()
+        if pending == nil, now >= lookAgain, let changed = CheckPointTool.historyChanged, changed != historySeen {
+            historySeen = changed
+            lookAgain = now.addingTimeInterval(5)
+            let event = CheckPointHistory.lastEvent(CheckPointTool.history())
+            if event != lastEvent { lastEvent = event; refreshStatus() }
+        }
+        guard keep.isDue(now: now), pending == nil, !asking, userPresent, networkUp,
+              automatic, reconnects, hasPassword, !policy.paused,
+              OfficeNetwork.freshPlace == .outside, let s = site else { return }
+        let up = Date(timeIntervalSince1970: store.double(forKey: "checkPointLastUp"))
+        if CheckPointHistory.userEnded(CheckPointTool.history(), since: up) {
+            log("checkpoint: \(s.name) was disconnected by the user; not reconnecting")
+            keep.userDisconnects()
+            store.set(false, forKey: "checkPointWanted")
+            return
+        }
+        keep.trying()
+        log("checkpoint: \(s.name) went down; reconnecting")
+        start(s) { _ in }
+    }
+
     func connect(_ failed: @escaping (String) -> Void) {
         guard pending == nil, let s = site else { return }
         log("checkpoint: menu: connect to \(s.name)")
+        // picking Connect ends a pause; after a refused password only a new one does
+        if !store.bool(forKey: "checkPointRefused"), policy.paused || policy.lastTry != nil { resume() }
+        keep.userConnects()
+        store.set(true, forKey: "checkPointWanted")
+        askedUntil = Date().addingTimeInterval(60)
+        start(s, failed)
+    }
+
+    private func start(_ s: CheckPointSite, _ failed: @escaping (String) -> Void) {
         pending = "connecting…"
         leftAlone = .distantPast
-        askedUntil = Date().addingTimeInterval(60)
         sawDialog = false
         let go = {
             // it may wait until the login is approved on the phone
@@ -157,7 +218,7 @@ final class CheckPointLogin {
                 self.refreshStatus()
                 // once its dialog was open, Check Point itself tells the user what happened
                 if !ok, !out.isEmpty, !self.sawDialog {
-                    self.log("checkpoint: menu: connect failed: \(out)")
+                    self.log("checkpoint: connect failed: \(out)")
                     failed(out)
                 }
             }
@@ -175,6 +236,8 @@ final class CheckPointLogin {
         guard pending == nil, let s = site else { return }
         log("checkpoint: menu: disconnect \(s.name)")
         pending = "disconnecting…"
+        keep.userDisconnects()
+        store.set(false, forKey: "checkPointWanted")
         askedUntil = .distantPast
         leftAlone = Date().addingTimeInterval(60)
         CheckPointTool.run(["disconnect"]) { _, out in
@@ -193,7 +256,9 @@ final class CheckPointLogin {
     }
 
     // every 2 s, from the main timer
-    func tick(userPresent: Bool) {
+    func tick(userPresent: Bool, networkUp: Bool) {
+        guard chosen else { return }
+        keepConnected(userPresent, networkUp)   // does nothing without Check Point's log
         guard !working, !asking, AXIsProcessTrusted() else { return }
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: CheckPointLogin.bundleID).first else {
             handle(.none, nil, userPresent)
@@ -225,6 +290,11 @@ final class CheckPointLogin {
             guard let p = OfficeNetwork.freshPlace else { return }   // a later tick has the answer
             place = p
         }
+        if seen == .ready, !(dialog?.refused ?? false), let last = policy.lastTry, !policy.paused,
+           CheckPointHistory.cancelled(CheckPointTool.history(), since: last), policy.cancelled(now: Date()) {
+            persist()
+            log("checkpoint: the last login was cancelled, not refused")
+        }
         let action = policy.step(seen, now: Date(), hasPassword: hasPassword,
                                  mayOffer: !store.bool(forKey: "checkPointDontOffer"), userPresent: userPresent,
                                  place: place)
@@ -236,6 +306,7 @@ final class CheckPointLogin {
         case .pause:
             persist()
             if dialog?.refused ?? false {
+                store.set(true, forKey: "checkPointRefused")
                 log("checkpoint: Check Point refused the user name or password; not trying again until the password is saved again")
                 // a notification alone is easy to miss, and then the app just seems to do nothing
                 askPassword(.refused)
@@ -255,7 +326,7 @@ final class CheckPointLogin {
             askPlace()
         case .askPaused:
             log("checkpoint: login dialog detected, but automatic login is paused; asking")
-            askPassword(.paused)
+            askPassword(store.bool(forKey: "checkPointRefused") ? .refused : .paused)
         case .fill:
             guard let d = dialog else { return }
             persist()   // before the try, so a crash in between still counts
@@ -280,8 +351,9 @@ final class CheckPointLogin {
         }
     }
 
-    func resume() {
+    private func resume() {
         policy.reset()
+        store.removeObject(forKey: "checkPointRefused")
         persist()
         store.removeObject(forKey: "checkPointDontOffer")
         store.removeObject(forKey: "checkPointNotNow")
@@ -331,14 +403,13 @@ final class CheckPointLogin {
     private func askPlace() {
         guard !asking else { return }
         asking = true
-        defer { asking = false }
-        let a = placeAlert()
-        a.window.level = .floating
-        NSApp.activate(ignoringOtherApps: true)
-        RunLoop.main.perform(inModes: [.modalPanel]) { [weak self] in self?.overDialog(a.window) }
-        let office = a.runModal() == .alertSecondButtonReturn
-        if OfficeNetwork.mark(office) { log("checkpoint: the user says this network is \(office ? "" : "not ")the office") }
-        policy.placeAnswered()   // the open dialog is handled at the next tick
+        Popup.show(placeAlert(), floating: true, place: { self.overDialog($0) }) { answer in
+            self.asking = false
+            let office = answer == .alertSecondButtonReturn
+            if OfficeNetwork.mark(office) { self.log("checkpoint: the user says this network is \(office ? "" : "not ")the office") }
+            self.policy.placeAnswered()   // the open dialog is handled at the next tick
+            return true
+        }
     }
 
     private func overDialog(_ w: NSWindow) {
@@ -347,60 +418,58 @@ final class CheckPointLogin {
     }
 
     func askPassword(_ why: Reason) {
-        guard !asking else { return }
+        guard !asking else { Popup.showOpen(); return }   // one Check Point question at a time
         asking = true
-        defer { asking = false }
-        let offer = why == .offer
         let (a, field) = passwordAlert(why)
-        defer { field.clear() }
         // over the Check Point dialog: with several screens the alert would otherwise
         // open on another one and go unnoticed
-        a.window.level = .floating
-        let place = { [weak self] in
-            if why != .menu { self?.overDialog(a.window) }
+        Popup.show(a, floating: true, place: { if why != .menu { self.overDialog($0) } }) { answer in
+            guard self.answered(why, answer, field) else { return false }
+            field.clear()
+            self.asking = false
+            return true
         }
-        NSApp.activate(ignoringOtherApps: true)
-        while true {
-            RunLoop.main.perform(inModes: [.modalPanel], block: place)   // after runModal has centered it
-            let answer = a.runModal()
-            if answer == .alertThirdButtonReturn {
-                if why == .paused { resume(); return }
-                if offer {
-                    store.set(true, forKey: "checkPointDontOffer")
-                    log("checkpoint: will not offer to save the password again (Password… in Settings still can)")
-                } else {
-                    let status = CheckPointKeychain.remove()
-                    log("checkpoint: password removed from the Keychain (status \(status))")
-                    hasPassword = CheckPointKeychain.exists
-                }
-                return
+    }
+
+    // false = keep the alert open
+    private func answered(_ why: Reason, _ answer: NSApplication.ModalResponse, _ field: PasswordEntry) -> Bool {
+        if answer == .alertThirdButtonReturn {
+            if why == .paused { resume(); return true }
+            if why == .offer {
+                store.set(true, forKey: "checkPointDontOffer")
+                log("checkpoint: will not offer to save the password again (Password… in Settings still can)")
+            } else {
+                let status = CheckPointKeychain.remove()
+                log("checkpoint: password removed from the Keychain (status \(status))")
+                hasPassword = CheckPointKeychain.exists
             }
-            guard answer == .alertFirstButtonReturn else {
-                // Not Now twice is an answer too
-                let no = store.integer(forKey: "checkPointNotNow") + 1
-                if why != .menu && no >= 2 {
-                    store.set(true, forKey: "checkPointDontOffer")
-                    log("checkpoint: Not Now picked twice; will not ask again (Password… in Settings still can)")
-                } else if why != .menu { store.set(no, forKey: "checkPointNotNow") }
-                return
-            }
-            if field.value.isEmpty { NSSound.beep(); continue }
-            break
+            return true
         }
+        guard answer == .alertFirstButtonReturn else {
+            // Not Now twice is an answer too
+            let no = store.integer(forKey: "checkPointNotNow") + 1
+            if why != .menu && no >= 2 {
+                store.set(true, forKey: "checkPointDontOffer")
+                log("checkpoint: Not Now picked twice; will not ask again (Password… in Settings still can)")
+            } else if why != .menu { store.set(no, forKey: "checkPointNotNow") }
+            return true
+        }
+        if field.value.isEmpty { NSSound.beep(); return false }
         let status = CheckPointKeychain.save(field.value)
-        field.clear()
         hasPassword = CheckPointKeychain.exists
         guard status == errSecSuccess else {
             let why = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
             log("checkpoint: the Keychain refused the password: \(why)")
             notify("The password was not saved: \(why)")
-            return
+            return true
         }
         store.removeObject(forKey: "checkPointDontOffer")
         store.removeObject(forKey: "checkPointNotNow")
         policy.reset()   // the open dialog is filled in at the next tick
+        store.removeObject(forKey: "checkPointRefused")
         persist()
         log("checkpoint: password saved in the Keychain")
+        return true
     }
 
     // MARK: the dialog (Accessibility; runs on `queue`)

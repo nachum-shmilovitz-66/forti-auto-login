@@ -92,9 +92,13 @@ kv app_version "${VERSION:-unknown}"
 CP_APP="/Applications/Endpoint Security VPN.app"
 if [[ -d "$CP_APP" ]]; then
     kv checkpoint_version "$(defaults read "$CP_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
+    kv forticlient_not_used "$(defaults read com.nshmilovitz.fortiautologin useFortiClientOff 2>/dev/null || echo 0)"
+    kv checkpoint_not_used "$(defaults read com.nshmilovitz.fortiautologin useCheckPointOff 2>/dev/null || echo 0)"
     kv checkpoint_paused "$(defaults read com.nshmilovitz.fortiautologin checkPointPaused 2>/dev/null || echo 0)"
     kv checkpoint_dont_offer "$(defaults read com.nshmilovitz.fortiautologin checkPointDontOffer 2>/dev/null || echo 0)"
     kv checkpoint_auto_off "$(defaults read com.nshmilovitz.fortiautologin checkPointAutoOff 2>/dev/null || echo 0)"
+    kv checkpoint_reconnect_off "$(defaults read com.nshmilovitz.fortiautologin checkPointReconnectOff 2>/dev/null || echo 0)"
+    kv checkpoint_wanted "$(defaults read com.nshmilovitz.fortiautologin checkPointWanted 2>/dev/null || echo 0)"
     kv checkpoint_off_networks "$(defaults read com.nshmilovitz.fortiautologin checkPointOffNetworks 2>/dev/null | grep -cE 'router:|domain:')"
 fi
 kv run_from "$([[ -n "${FAL_APP_PATH:-}" ]] && echo app || echo terminal)"
@@ -119,7 +123,7 @@ NWATCH="$(wc -w <<< "$WATCHERS" | tr -d ' ')"
 kv watcher_processes "$NWATCH"
 if [[ -n "${FAL_WATCHER_RUNNING:-}" ]]; then
     kv watcher_running "$([[ "$FAL_WATCHER_RUNNING" == 1 ]] && echo yes || echo no)"
-    [[ "$FAL_WATCHER_RUNNING" == 1 ]] || finding "The app's watcher is not running (script crashed or failed to start). Use Restart Watcher; see log.txt for its last lines."
+    [[ "$FAL_WATCHER_RUNNING" == 1 ]] || finding "The app's watcher is not running (script crashed or failed to start). Use Restart Code Filling; see log.txt for its last lines."
 fi
 (( NWATCH == 0 )) && finding "No watcher process is running, so no token dialog is handled. Start the app (and turn on Open at login in its Settings so it starts after a reboot)."
 (( NWATCH > 1 ))  && finding "$NWATCH watcher processes are running (app and Terminal, or two app copies). They fight over the same dialog: keep only one."
@@ -220,7 +224,7 @@ esac
 kv accessibility "$AX"
 kv ui_automation_probe "$UI"
 kv token_dialog_open_now "$([[ "$PROBE" == found:* ]] && echo "yes (${PROBE#found:})" || echo no)"
-[[ "$AX" == missing ]] && finding "Accessibility permission is missing. System Settings > Privacy & Security > Accessibility: enable VPN Auto Login (remove and re-add it if it is already listed), then Restart Watcher."
+[[ "$AX" == missing ]] && finding "Accessibility permission is missing. System Settings > Privacy & Security > Accessibility: enable VPN Auto Login (remove and re-add it if it is already listed), then Restart Code Filling."
 [[ "$UI" == denied && "$AX" != missing ]] && finding "Window inspection was refused (Automation of System Events). System Settings > Privacy & Security > Automation: allow VPN Auto Login to control System Events."
 [[ "$UI" == timeout ]] && finding "Inspecting the FortiClient windows timed out; a pending permission prompt may be waiting for an answer."
 {

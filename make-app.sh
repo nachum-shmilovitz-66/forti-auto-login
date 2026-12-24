@@ -2,8 +2,8 @@
 # Builds "app/build/Release.noindex/VPN Auto Login.app": a menu bar app (shield icon) that runs
 # the bundled vpn-auto-login.sh --watch as a child process. Self-contained:
 # the script and lib/ are copied into Contents/Resources, so the app can be
-# moved or shipped in the installer (see make-pkg.sh). Menu: status, Open Log,
-# Restart Watcher, Quit. macOS asks for Accessibility / Automation permissions
+# moved or shipped in the installer (see make-pkg.sh). Menu: status,
+# Restart Code Filling, Quit. macOS asks for Accessibility / Automation permissions
 # once, under the name "VPN Auto Login". The app registers itself to open at login.
 # The build stays inside the project, never in an Applications folder: the only
 # copy on the Mac is the one the .pkg installs into /Applications. The .noindex

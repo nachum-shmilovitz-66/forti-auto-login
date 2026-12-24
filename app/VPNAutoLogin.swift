@@ -1,7 +1,7 @@
 // Menu bar wrapper for vpn-auto-login.sh.
 // Shows a shield in the menu bar, runs the watcher as a child process, and
 // offers: a short status (full last log line in its tooltip), FortiClient's VPN
-// connections (Connect to <name> / Disconnect <name>), Open Log, Restart Watcher, Settings,
+// connections (Connect to <name> / Disconnect <name>), Restart Code Filling, Settings,
 // Report a Problem (zip for support, built by lib/collect-report.sh), Check for
 // Updates (GitHub releases, also once a day), About, Quit.
 // After a Connect from this menu, the token dialog is moved off-screen while the
@@ -29,7 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private lazy var checkPoint = CheckPointLogin(log: { [weak self] in self?.appLog($0) },
                                                   notify: { [weak self] in self?.notify($0) })
     private var checkPointItem: NSMenuItem!    // Connect to … / Disconnect …
-    private var checkPointResumeItem: NSMenuItem!
     private var checkPointHeader: NSMenuItem!
     private var checkPointEnd: NSMenuItem!
     // the script and its lib/ are copied into Contents/Resources by make-app.sh;
@@ -38,15 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         ?? Bundle.main.path(forResource: "vpn-auto-login", ofType: "sh") ?? ""
     private let logPath = NSString(string: "~/Library/Logs/vpn-auto-login.log").expandingTildeInPath
     private let confPath = NSString(string: "~/.vpn-auto-login.conf").expandingTildeInPath
-    private var settingsWindow: NSWindow?
-    private let emailField = NSTextField()
-    private let errorLabel = NSTextField(labelWithString: "")
-    private let prefixField = NSTextField()
-    private let reconnectBox = NSButton(checkboxWithTitle: "Reconnect when the VPN drops", target: nil, action: nil)
-    private let checkPointAutoBox = NSButton(checkboxWithTitle: "Log in automatically", target: nil, action: nil)
-    private let officeBox = NSButton(checkboxWithTitle: "This network is the office", target: nil, action: nil)
-    private let openAtLoginBox = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
-    private let updateCheckBox = NSButton(checkboxWithTitle: "Check for updates once a day", target: nil, action: nil)
+    private var settings: SettingsWindow?
+    private var scriptRestart = ScriptRestart()
 
     // Settings, state and log kept their old names until 1.0.6 (Forti Auto Login).
     // A new file is never overwritten.
@@ -60,13 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     // Never shown (a menu bar app has no menu bar of its own), but it is what makes
-    // Cmd+V, Cmd+C, Cmd+X and Cmd+A work in this app's text fields.
+    // Cmd+V, Cmd+C, Cmd+X and Cmd+A work in this app's text fields, and Cmd+W in Settings.
     private func addEditMenu() {
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let holder = NSMenuItem()
         holder.submenu = edit
         let main = NSMenu()
@@ -99,7 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.refresh()
             self?.checkAutoReconnect()
-            if let self = self { self.checkPoint.tick(userPresent: self.userPresent) }
+            self?.lookForTokenDialog()
+            self?.restartScriptIfDue()
+            if let self = self { self.checkPoint.tick(userPresent: self.userPresent, networkUp: self.networkUp) }
         }
         RunLoop.main.add(t, forMode: .common)   // keeps running while an alert is open
         timer = t
@@ -107,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.networkUp = path.status == .satisfied
-                guard self.checkPoint.installed, self.networkUp, OfficeNetwork.place == nil else { return }
+                guard self.checkPoint.inUse, self.networkUp, OfficeNetwork.place == nil else { return }
                 OfficeNetwork.check { self.appLog("checkpoint: new network, " + ["office": "this is the office", "outside": "not the office"][$0.rawValue, default: "not clear whether it is the office"]) }
             }
         }
@@ -124,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         updateTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             self?.maybeCheckForUpdate()
         }
-        if checkPoint.installed { checkPoint.refreshStatus() }
+        if checkPoint.inUse { checkPoint.refreshStatus() }
         refresh()
     }
 
@@ -141,13 +136,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         checkPointHeader = sectionTitle("Check Point")
         menu.addItem(checkPointHeader)
         checkPointItem = menu.addItem(withTitle: "Connect", action: nil, keyEquivalent: "")
-        checkPointResumeItem = menu.addItem(withTitle: "Resume Automatic Login", action: #selector(resumeCheckPoint), keyEquivalent: "")
-        checkPointResumeItem.toolTip = "The last automatic login did not go through, so it is paused."
         checkPointEnd = NSMenuItem.separator()
         menu.addItem(checkPointEnd)
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-        menu.addItem(withTitle: "Open Log", action: #selector(openLog), keyEquivalent: "l")
-        menu.addItem(withTitle: "Restart Watcher", action: #selector(restartWatcher), keyEquivalent: "r")
+        menu.addItem(withTitle: "Restart Code Filling", action: #selector(restartWatcher), keyEquivalent: "r")
         // only shown while the Accessibility grant is missing
         accessibilityItem = menu.addItem(withTitle: "Grant Accessibility Permission…",
                                          action: #selector(openAccessibility), keyEquivalent: "")
@@ -161,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        settings?.finishEditing()
         // a dialog parked off-screen would stay there with nobody to fill it
         restoreDialog(because: "the app quit")
         stopWatcher()
@@ -170,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func startWatcher() {
         stopWatcher()   // never two copies fighting over the same dialog
+        scriptRestart.started()
         guard FileManager.default.isReadableFile(atPath: scriptPath) else {
             statusLine.title = "Script not found: \(scriptPath)"
             return
@@ -177,13 +171,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [scriptPath, "--watch"]
-        p.environment = childEnvironment(["FAL_APP_VERSION": appVersion])
+        p.environment = childEnvironment(["FAL_APP_VERSION": appVersion, "FAL_DIALOGS": "stdin"])
+        let input = Pipe()   // closes with this app, and that ends the script
+        p.standardInput = input
         p.standardOutput = FileHandle.nullDevice   // the script keeps its own log file
         p.standardError = FileHandle.nullDevice
         p.terminationHandler = { [weak self] dead in
             DispatchQueue.main.async { self?.watcherDied(dead) }
         }
-        do { try p.run(); watcher = p } catch { statusLine.title = "Failed to start: \(error.localizedDescription)" }
+        do { try p.run() } catch {
+            statusLine.title = "Failed to start: \(error.localizedDescription)"
+            return
+        }
+        watcher = p
+        // a script that hangs or died must not block or end this app
+        let fd = input.fileHandleForWriting.fileDescriptor
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        watcherInput = input.fileHandleForWriting
+        dialogSeen = nil   // a dialog that is open now is new to this script
+    }
+
+    private var watcherInput: FileHandle?
+    private let dialogQueue = DispatchQueue(label: "token dialog")   // a hung FortiClient must not freeze the menu
+    private var lookingForDialog = false
+    private var dialogSeen: AXUIElement?
+    private var dialogNumber = 0
+
+    // Every 2 s, from the main timer: is FortiClient's token dialog open? The script gets a
+    // line for it, with a new number for each new dialog. The script used to look by itself
+    // with a new osascript every 2 s, all day; each one left a port open in macOS's
+    // WindowServer, which logs the user out when it holds too many.
+    private func lookForTokenDialog() {
+        guard fortiChosen, !lookingForDialog, watcher?.isRunning ?? false, AXIsProcessTrusted() else { return }
+        // the same rule as lib/token-dialog.applescript
+        let pids = NSWorkspace.shared.runningApplications.filter {
+            ($0.bundleIdentifier ?? "").hasPrefix("com.fortinet.")
+                && ($0.executableURL?.lastPathComponent.hasPrefix("Forti") ?? false)
+        }.map { $0.processIdentifier }
+        guard !pids.isEmpty else { dialogSeen = nil; return }
+        lookingForDialog = true
+        dialogQueue.async {
+            var found: AXUIElement?
+            for pid in pids where found == nil {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 2)
+                found = (self.axAttr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).first {
+                    self.axHasText($0, "Token Code") && self.axHasField($0)
+                }
+            }
+            DispatchQueue.main.async {
+                self.lookingForDialog = false
+                guard let w = found else { self.dialogSeen = nil; return }
+                if self.dialogSeen.map({ !CFEqual($0, w) }) ?? true { self.dialogNumber += 1 }
+                self.dialogSeen = w
+                guard let fd = self.watcherInput?.fileDescriptor else { return }
+                let line = Array("dialog \(self.dialogNumber)\n".utf8)
+                _ = write(fd, line, line.count)   // repeated while it is open, so a lost line does not matter
+            }
+        }
+    }
+
+    private func axHasField(_ el: AXUIElement, depth: Int = 0) -> Bool {
+        if axAttr(el, kAXRoleAttribute) as? String == kAXTextFieldRole { return true }
+        guard depth < 4, let kids = axAttr(el, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        return kids.contains { axHasField($0, depth: depth + 1) }
     }
 
     // The watcher exited on its own (stopWatcher clears `watcher` first, so a stop
@@ -194,8 +246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         watcher = nil
         watcherRestarts = watcherRestarts.filter { Date().timeIntervalSince($0) < 600 }
         if watcherRestarts.count >= 3 {
-            appLog("menu: watcher stopped (exit \(dead.terminationStatus)) 3 times in 10 minutes; not restarting it. Use Restart Watcher.")
-            notify("The watcher keeps stopping. Use Restart Watcher, or Report a Problem.")
+            appLog("menu: watcher stopped (exit \(dead.terminationStatus)) 3 times in 10 minutes; not restarting it. Use Restart Code Filling.")
+            notify("Code filling keeps stopping. Use Restart Code Filling, or Report a Problem.")
             refresh()
             return
         }
@@ -216,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         var roots = pids(run: "/usr/bin/pgrep", ["-f", "^/bin/bash .*(vpn|forti)-auto-login\\.sh --watch$"])
         if let w = watcher, w.isRunning { roots.append(w.processIdentifier) }
         watcher = nil
+        watcherInput = nil
         var all: [Int32] = []
         for r in Set(roots) { all += [r] + descendants(of: r) }
         // children first is not needed: they are all collected before any dies,
@@ -276,17 +329,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let icon = NSApp.applicationIconImage { a.icon = icon }
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "Open GitHub")
-        NSApp.activate(ignoringOtherApps: true)
-        if a.runModal() == .alertSecondButtonReturn {
-            NSWorkspace.shared.open(URL(string: "https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases")!)
+        Popup.show(a) {
+            if $0 == .alertSecondButtonReturn {
+                NSWorkspace.shared.open(URL(string: "https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases")!)
+            }
+            return true
         }
     }
 
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
-    @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
-    @objc private func checkPointPassword() { checkPoint.askPassword(.menu) }
+    private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
+    private func checkPointPassword() { checkPoint.askPassword(.menu) }
     private func setOffice(_ office: Bool) {
         if OfficeNetwork.mark(office) {
             appLog("checkpoint: the user says this network is \(office ? "" : "not ")the office")
@@ -302,7 +357,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return i
     }
 
-    @objc private func resumeCheckPoint() { checkPoint.resume() }
     @objc private func restartWatcher() { startWatcher(); refresh() }
     @objc private func quit() { NSApp.terminate(nil) }
 
@@ -317,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let fortiUserConf = NSString(string: "~/Library/Application Support/Fortinet/FortiClient/fct.plist").expandingTildeInPath
     private var vpnItems: [NSMenuItem] = []
     private var connectingTo: String?
+    private var connectStarted = Date.distantPast
     private var connectDeadline = Date.distantPast
     private var hideUntil = Date.distantPast          // token dialogs appearing before then are hidden
     private var userApp: NSRunningApplication?        // frontmost app when Connect was picked
@@ -327,11 +382,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var trayQuietSince: Date?                 // since when it shows none and is not connecting
 
     // someone with only Check Point is never asked for the email address
-    private var usesFortiClient: Bool { !vpnProfiles.isEmpty || !checkPoint.installed }
+    private var usesFortiClient: Bool { fortiChosen && (!vpnProfiles.isEmpty || !checkPoint.installed) }
+
+    // Settings: whether this app looks after FortiClient at all. Without Check Point there
+    // is nothing to choose.
+    private var fortiChosen: Bool {
+        get { !UserDefaults.standard.bool(forKey: "useFortiClientOff") || !checkPoint.installed }
+        set {
+            UserDefaults.standard.set(!newValue, forKey: "useFortiClientOff")
+            appLog("FortiClient: " + (newValue ? "used" : "not used") + ", as set in Settings")
+            reconnect = nil
+            wasConnected = newValue && vpnState() == "Connected"
+            if !newValue, connectingTo != nil {
+                if hidden != nil { restoreDialog(because: "FortiClient was turned off in Settings") }
+                stopOwning(connected: false)
+            }
+        }
+    }
 
     private var vpnProfiles: [String] {
         guard let profiles = NSDictionary(contentsOfFile: fortiVPNConf)?["Profiles"] as? [String: Any] else { return [] }
-        return profiles.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return FortiProfiles.order(Array(profiles.keys), last: lastVPN)
     }
 
     // FortiClient records the profile of the current (or last) connection here
@@ -358,9 +429,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func showCheckPoint() {
-        let cp = checkPoint.installed
+        let cp = checkPoint.inUse
         for i in [checkPointHeader, checkPointEnd] { i?.isHidden = !cp }
-        checkPointResumeItem.isHidden = !cp || !checkPoint.paused
         checkPointItem.isHidden = !cp || checkPoint.site == nil
         guard cp else { return }
         checkPointHeader.title = "Check Point · " + checkPoint.summary
@@ -388,11 +458,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         showCheckPoint()   // the state from before; the current one follows while the menu is open
-        if checkPoint.installed { checkPoint.refreshStatus { [weak self] in self?.showCheckPoint() } }
+        if checkPoint.inUse { checkPoint.refreshStatus { [weak self] in self?.showCheckPoint() } }
         vpnItems.forEach { menu.removeItem($0) }
         vpnItems = []
         let profiles = vpnProfiles
-        guard !profiles.isEmpty else { return }
+        guard fortiChosen, !profiles.isEmpty else { return }
         let state = vpnState() ?? "Disconnected"
         let name = lastVPN ?? "VPN"
         func disabled(_ title: String) -> NSMenuItem {
@@ -403,21 +473,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         var items = [sectionTitle("FortiClient · " + (state == "Connected" ? "connected to \(name)" : state.lowercased()))]
         if let target = connectingTo, state != "Connected" {
             items.append(disabled("Connecting to \(target)…"))
+            items.append(NSMenuItem(title: "Cancel Connecting", action: #selector(cancelConnecting), keyEquivalent: ""))
         } else if state == "Connected" {
             items.append(NSMenuItem(title: "Disconnect \(name)", action: #selector(disconnectVPN), keyEquivalent: ""))
         } else if state == "Connecting" {
             items.append(disabled("Connecting to \(name)…"))
+            items.append(NSMenuItem(title: "Cancel Connecting", action: #selector(cancelConnecting), keyEquivalent: ""))
         } else if state == "Disconnecting" {
             items.append(disabled("Disconnecting \(name)…"))
         } else {
             if let r = reconnect {
                 let wait = Int(r.due.timeIntervalSinceNow)
                 items.append(disabled("Reconnecting to \(r.name)" + (wait > 0 ? " in \(wait) s" : "…")))
+                items.append(NSMenuItem(title: "Don't Reconnect", action: #selector(cancelReconnect), keyEquivalent: ""))
             }
-            // the same items FortiClient's own menu offers
+            // the same items FortiClient's own menu offers, the last one used in bold too
             for p in profiles {
                 let i = NSMenuItem(title: "Connect to \(p)", action: #selector(connectVPN(_:)), keyEquivalent: "")
                 i.representedObject = p
+                if p == lastVPN, profiles.count > 1 {
+                    i.attributedTitle = NSAttributedString(string: i.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)])
+                }
                 items.append(i)
             }
         }
@@ -441,7 +517,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let canFill = watcherReady
         connectingTo = name
         autoAttempt = auto
-        connectDeadline = Date().addingTimeInterval(180)
+        connectStarted = Date()
+        connectDeadline = connectStarted.addingTimeInterval(180)
         hideUntil = canFill ? connectDeadline : .distantPast
         userApp = NSWorkspace.shared.frontmostApplication
         appLog((auto ? "auto-reconnect" : "menu") + ": connect to \(name)"
@@ -466,6 +543,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             self.appLog("menu: disconnect failed: \(out)")
             self.alert("FortiClient could not disconnect", out)
         }
+    }
+
+    @objc private func cancelReconnect() {
+        guard let r = reconnect else { return }
+        appLog("menu: not reconnecting to \(r.name)")
+        reconnect = nil
+    }
+
+    // While the token dialog waits, its own Cancel button ends the login; after that
+    // FortiClient's menu has a Disconnect item.
+    @objc private func cancelConnecting() {
+        let name = connectingTo ?? lastVPN ?? "VPN"
+        userDisconnectAt = Date()
+        reconnect = nil
+        appLog("menu: cancel connecting to \(name)")
+        let done = {
+            if self.connectingTo != nil { self.stopOwning(connected: false) }
+        }
+        if let w = tokenWindow(), let b = axButton(w, "Cancel"),
+           AXUIElementPerformAction(b, kAXPressAction as CFString) == .success {
+            hidden = nil
+            done()
+            return
+        }
+        runTray(["click-first", "Disconnect "]) { ok, out in
+            if ok || self.vpnState() == "Disconnected" { done(); return }
+            self.appLog("menu: cancel failed: \(out)")
+            self.alert("FortiClient could not cancel", out)
+        }
+    }
+
+    private func axButton(_ el: AXUIElement, _ title: String, depth: Int = 0) -> AXUIElement? {
+        if axAttr(el, kAXRoleAttribute) as? String == kAXButtonRole, axAttr(el, kAXTitleAttribute) as? String == title { return el }
+        guard depth < 6 else { return nil }
+        for c in axAttr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            if let b = axButton(c, title, depth: depth + 1) { return b }
+        }
+        return nil
     }
 
     private func runTray(_ args: [String], done: @escaping (Bool, String) -> Void) {
@@ -497,8 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         a.messageText = title
         a.informativeText = text
         a.alertStyle = .warning
-        NSApp.activate(ignoringOtherApps: true)
-        a.runModal()
+        Popup.show(a)
     }
 
     // O_APPEND: the watcher appends to the same file (tee -a); seek-then-write
@@ -513,7 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         _ = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
 
-    // last line of the log and its age, reading only the end of the file
+    // last line of the log about FortiClient or the app itself, and its age, reading only the end of the file
     // (refresh runs every 2 s on the main thread)
     private func lastLogLine() -> (line: String, age: TimeInterval)? {
         guard let h = FileHandle(forReadingAtPath: logPath) else { return nil }
@@ -521,9 +635,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let size = h.seekToEndOfFile()
         h.seek(toFileOffset: size > 4096 ? size - 4096 : 0)
         let text = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
-        guard let line = text.split(separator: "\n").last else { return nil }
-        let mtime = (try? FileManager.default.attributesOfItem(atPath: logPath)[.modificationDate] as? Date) ?? Date()
-        return (String(line), Date().timeIntervalSince(mtime))
+        // Check Point's lines say nothing about FortiClient's login
+        guard let line = text.split(separator: "\n").last(where: { !$0.dropFirst(20).hasPrefix("checkpoint: ") }) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return (String(line), f.date(from: String(line.prefix(19))).map { Date().timeIntervalSince($0) } ?? 0)
     }
 
     // polls FortiTray every 0.1 s while a connect from this menu is under way
@@ -568,6 +685,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if state == "Connected" {
             appLog("menu: connected to \(name)")
             stopOwning(connected: true)
+        } else if state == "Disconnected", let end = FortiLog.end(fortiTrayLogTail(), since: connectStarted) {
+            // FortiClient knows at once; the rules below are for when its log does not tell
+            switch end {
+            case .cancelled:
+                appLog("menu: connect to \(name) was cancelled")
+                reconnect = nil   // the user's choice: no other try
+            case .failed(let why):
+                appLog("menu: connect to \(name) failed" + (why.isEmpty ? "" : ": " + why))
+            }
+            stopOwning(connected: false)
         } else if Date() > connectDeadline {
             appLog("menu: connect to \(name) did not finish within 3 minutes")
             stopOwning(connected: false)
@@ -809,14 +936,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return ((profiles?[name] as? [String: Any])?["SavePassword"] as? Int ?? 0) == 1
     }
 
-    // time of FortiClient's last "VPN stopped by user" (its menu or console), from its log
-    private func lastUserStopInFortiClient() -> Date? {
-        guard let h = FileHandle(forReadingAtPath: fortiTrayLog) else { return nil }
+    private func fortiTrayLogTail() -> String {
+        guard let h = FileHandle(forReadingAtPath: fortiTrayLog) else { return "" }
         defer { h.closeFile() }
         let size = h.seekToEndOfFile()
         h.seek(toFileOffset: size > 65536 ? size - 65536 : 0)
-        let text = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
-        guard let line = text.split(separator: "\n").last(where: { $0.contains("VPN stopped by user") }) else { return nil }
+        return String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+    }
+
+    // time of FortiClient's last "VPN stopped by user" (its menu or console), from its log
+    private func lastUserStopInFortiClient() -> Date? {
+        guard let line = fortiTrayLogTail().split(separator: "\n").last(where: { $0.contains("VPN stopped by user") }) else { return nil }
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd HH:mm:ss"   // 20260928 11:47:42.123 TZ=+0300 …
         return f.date(from: String(line.prefix(17)))
@@ -824,7 +954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // every 2 s, from the main timer
     private func checkAutoReconnect() {
-        guard autoReconnect, connectingTo == nil else { return }
+        guard fortiChosen, autoReconnect, connectingTo == nil else { return }
         let state = vpnState()
         if state == "Connected" || state == "Connecting" {
             if state == "Connected" {
@@ -1104,13 +1234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return text
     }
 
-    private var offerOpen = false
 
     private func offerUpdate(_ r: Release) {
-        // one offer at a time: the notification and the menu item both lead here
-        guard !offerOpen else { NSApp.activate(ignoringOtherApps: true); return }
-        offerOpen = true
-        defer { offerOpen = false }
+        // one offer at a time: the notification and the menu item both lead here,
+        // and Popup shows an open one again
         let a = NSAlert()
         a.messageText = "VPN Auto Login \(r.version) is available"
         let notes = releaseNotes(r.notes)
@@ -1122,20 +1249,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         a.addButton(withTitle: "Later")
         a.addButton(withTitle: "Skip This Version")
         a.addButton(withTitle: "View on GitHub")   // the release page: notes, files, earlier versions
-        NSApp.activate(ignoringOtherApps: true)
-        switch a.runModal() {
-        case .alertFirstButtonReturn:
-            downloadUpdate(r)
-        case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
-            appLog("update: opening the release page of \(r.version)")
-            NSWorkspace.shared.open(r.page)
-        case .alertThirdButtonReturn:
-            UserDefaults.standard.set(r.version, forKey: "skippedVersion")
-            update = nil
-            appLog("update: skipping \(r.version)")
-            refreshUpdateItem()
-        default:
-            break
+        Popup.show(a) { [weak self] answer in
+            guard let self = self else { return true }
+            switch answer {
+            case .alertFirstButtonReturn:
+                self.downloadUpdate(r)
+            case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
+                self.appLog("update: opening the release page of \(r.version)")
+                NSWorkspace.shared.open(r.page)
+            case .alertThirdButtonReturn:
+                UserDefaults.standard.set(r.version, forKey: "skippedVersion")
+                self.update = nil
+                self.appLog("update: skipping \(r.version)")
+                self.refreshUpdateItem()
+            default:
+                break
+            }
+            return true
         }
     }
 
@@ -1211,8 +1341,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             a.alertStyle = .warning
             a.addButton(withTitle: "OK")
             a.addButton(withTitle: "Open Releases Page")
-            NSApp.activate(ignoringOtherApps: true)
-            if a.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(releasesPage) }
+            let page = releasesPage
+            Popup.show(a) {
+                if $0 == .alertSecondButtonReturn { NSWorkspace.shared.open(page) }
+                return true
+            }
         case .success(let pkg):
             appLog("update: \(pkg.lastPathComponent) passed the checks (" +
                    (r.sha256 == nil ? "" : "SHA-256, ") + "Developer ID signature)")
@@ -1249,8 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         a.messageText = title
         a.informativeText = text
         if let icon = NSApp.applicationIconImage { a.icon = icon }
-        NSApp.activate(ignoringOtherApps: true)
-        a.runModal()
+        Popup.show(a)
     }
 
     // MARK: problem report (zip built by lib/collect-report.sh, run as our child
@@ -1272,9 +1404,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         a.addButton(withTitle: "Create Report")
         a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        collectReport(description: field.stringValue)
+        Popup.show(a) { [weak self] in
+            if $0 == .alertFirstButtonReturn { self?.collectReport(description: field.stringValue) }
+            return true
+        }
     }
 
     private func collectReport(description: String) {
@@ -1320,12 +1453,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         reportItem.title = "Report a Problem…"
         reportItem.action = #selector(reportProblem)
         let a = NSAlert()
-        NSApp.activate(ignoringOtherApps: true)
         guard let zip = zip else {
             a.messageText = "Could not create the report"
             a.informativeText = output.split(separator: "\n").suffix(12).joined(separator: "\n")
             a.alertStyle = .warning
-            a.runModal()
+            Popup.show(a)
             return
         }
         a.messageText = "Report created"
@@ -1337,8 +1469,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             "\n\nAttach this file to an email or chat message to whoever supports you."
         a.addButton(withTitle: "Show in Finder")
         a.addButton(withTitle: "Done")
-        if a.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: zip)])
+        Popup.show(a) {
+            if $0 == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: zip)]) }
+            return true
         }
     }
 
@@ -1367,168 +1500,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: confPath)
     }
 
+    private func isValidEmail(_ s: String) -> Bool { SettingsRules.isEmail(s) }
+
     @objc private func showSettings() {
-        if settingsWindow == nil { settingsWindow = buildSettingsWindow() }
+        // built again when Check Point was installed or removed meanwhile
+        if settings?.hasCheckPoint != checkPoint.installed {
+            settings?.window.close()
+            settings = SettingsWindow(settingsHost())
+        }
+        let needsEmail = usesFortiClient && !isValidEmail(readConf()["GMAIL_ACCOUNT"] ?? "")
+        settings?.show(firstTab: SettingsRules.firstTab(settings?.tabs.names ?? [],
+            last: UserDefaults.standard.string(forKey: "settingsTab"), needsEmail: needsEmail))
+    }
+
+    private func settingsHost() -> SettingsHost {
+        SettingsHost(
+            values: { [weak self] in self?.settingsValues() ?? SettingsValues() },
+            emailMayBeEmpty: { [weak self] in !(self?.usesFortiClient ?? true) },
+            change: { [weak self] in self?.applySetting($0) },
+            password: { [weak self] in self?.checkPointPassword() },
+            openLog: { [weak self] in self?.openLog() },
+            hasCheckPoint: checkPoint.installed, hasLoginItem: loginItemSupported)
+    }
+
+    private func settingsValues() -> SettingsValues {
         let conf = readConf()
-        emailField.stringValue = conf["GMAIL_ACCOUNT"] ?? ""
-        prefixField.stringValue = conf["VPN_IP_PREFIX"] ?? ""
-        reconnectBox.state = autoReconnect ? .on : .off
-        checkPointAutoBox.state = checkPoint.automatic ? .on : .off
-        officeBox.state = OfficeNetwork.place == .office ? .on : .off
-        openAtLoginBox.state = openAtLogin ? .on : .off   // may have changed in System Settings
-        updateCheckBox.state = conf["UPDATE_CHECK"] == "0" ? .off : .on
-        showError("")
-        NSApp.activate(ignoringOtherApps: true)
-        settingsWindow?.center()
-        settingsWindow?.makeKeyAndOrderFront(nil)
-        settingsWindow?.makeFirstResponder(emailField)
+        return SettingsValues(
+            email: conf["GMAIL_ACCOUNT"] ?? "", prefix: conf["VPN_IP_PREFIX"] ?? "",
+            forti: fortiChosen, checkPoint: checkPoint.chosen,
+            fortiReconnect: autoReconnect, checkPointLogin: checkPoint.automatic,
+            checkPointReconnect: checkPoint.reconnects, office: OfficeNetwork.place == .office,
+            openAtLogin: openAtLogin, updates: updateCheckOn)
     }
 
-    private func isValidEmail(_ s: String) -> Bool {
-        let re = "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$"
-        return s.range(of: re, options: .regularExpression) != nil
-    }
-
-    @objc private func saveSettings() {
-        let email = emailField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard isValidEmail(email) || (email.isEmpty && !usesFortiClient) else {
-            showError("Enter a valid email address, e.g. first.last@example.com")
-            settingsWindow?.makeFirstResponder(emailField)
-            NSSound.beep()
-            return
+    private func applySetting(_ c: SettingsChange) {
+        func save(_ key: String, _ value: String) {
+            var conf = readConf()
+            conf[key] = value
+            writeConf(conf)
         }
-        let prefix = prefixField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard prefix.range(of: "^[0-9.]*$", options: .regularExpression) != nil else {
-            showError("VPN IP prefix may contain only digits and dots, e.g. 10.0.")
-            settingsWindow?.makeFirstResponder(prefixField)
-            NSSound.beep()
-            return
+        switch c {
+        case .email(let t): save("GMAIL_ACCOUNT", t); scriptRestart.settingChanged()
+        case .prefix(let t): save("VPN_IP_PREFIX", t); scriptRestart.settingChanged()
+        case .forti(let on):
+            let filling = fillingCode
+            fortiChosen = on
+            if !on, filling { startWatcher() }   // stop typing into FortiClient now
+        case .checkPoint(let on): checkPoint.chosen = on
+        case .fortiReconnect(let on): save("AUTO_RECONNECT", on ? "1" : ""); autoReconnectChanged()
+        case .checkPointLogin(let on): checkPoint.automatic = on
+        case .checkPointReconnect(let on): checkPoint.reconnects = on
+        case .office(let on): setOffice(on)
+        case .openAtLogin(let on): changeOpenAtLogin(on)
+        case .updates(let on): save("UPDATE_CHECK", on ? "" : "0")   // on unless turned off
         }
-        let reconnectBefore = autoReconnect
-        var conf = readConf()
-        conf["AUTO_RECONNECT"] = reconnectBox.state == .on ? "1" : ""
-        conf["GMAIL_ACCOUNT"] = email
-        conf["VPN_IP_PREFIX"] = prefix
-        conf["UPDATE_CHECK"] = updateCheckBox.state == .on ? "" : "0"   // on unless turned off
-        writeConf(conf)
-        settingsWindow?.orderOut(nil)
-        if autoReconnect != reconnectBefore { autoReconnectChanged() }
-        if loginItemSupported, (openAtLoginBox.state == .on) != openAtLogin { changeOpenAtLogin(openAtLoginBox.state == .on) }
-        if checkPoint.installed {
-            if (checkPointAutoBox.state == .on) != checkPoint.automatic { checkPoint.automatic = checkPointAutoBox.state == .on }
-            if (officeBox.state == .on) != (OfficeNetwork.place == .office) { setOffice(officeBox.state == .on) }
-        }
-        startWatcher()
+        restartScriptIfDue()
         refresh()
     }
 
-    @objc private func cancelSettings() { settingsWindow?.orderOut(nil) }
-
-    private var settingsStack: NSStackView?
-
-    private func fitSettingsWindow() {
-        guard let w = settingsWindow, let v = settingsStack else { return }
-        v.layoutSubtreeIfNeeded()
-        w.setContentSize(v.fittingSize)
+    // the script is working on a FortiClient login right now
+    private var fillingCode: Bool {
+        guard watcher?.isRunning ?? false, let (line, age) = lastLogLine() else { return false }
+        return age < 180 && (line.contains("token dialog detected") || line.contains("got code"))
     }
 
-    private func showError(_ text: String) {
-        errorLabel.stringValue = text
-        errorLabel.isHidden = text.isEmpty
-        fitSettingsWindow()
-    }
-
-    private func buildSettingsWindow() -> NSWindow {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 200),
-                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "VPN Auto Login Settings"
-        w.isReleasedWhenClosed = false
-
-        let labelWidth: CGFloat = 110, fieldWidth: CGFloat = 320
-        let contentWidth = labelWidth + 8 + fieldWidth
-
-        func row(_ label: String, _ field: NSTextField, _ placeholder: String) -> NSView {
-            let l = NSTextField(labelWithString: label)
-            l.alignment = .right
-            l.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
-            field.placeholderString = placeholder
-            field.widthAnchor.constraint(equalToConstant: fieldWidth).isActive = true
-            let h = NSStackView(views: [l, field])
-            h.orientation = .horizontal
-            h.alignment = .firstBaseline
-            h.spacing = 8
-            return h
-        }
-        func note(_ text: String, color: NSColor) -> NSTextField {
-            let t = NSTextField(wrappingLabelWithString: text)
-            t.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-            t.textColor = color
-            t.preferredMaxLayoutWidth = contentWidth
-            t.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-            return t
-        }
-        let hint = note("The Google account that receives the FortiClient AuthCode mail. " +
-                        "Chrome must be signed in to it. Leave the VPN prefix empty to accept any FortiClient connection.",
-                        color: .secondaryLabelColor)
-        let err = note("", color: .systemRed)
-        errorLabel.font = err.font
-        errorLabel.textColor = .systemRed
-        errorLabel.lineBreakMode = .byWordWrapping
-        errorLabel.preferredMaxLayoutWidth = contentWidth
-        errorLabel.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        errorLabel.isHidden = true
-
-        let save = NSButton(title: "Save & Restart", target: self, action: #selector(saveSettings))
-        save.keyEquivalent = "\r"
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelSettings))
-        cancel.keyEquivalent = "\u{1b}"
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, cancel, save])
-        buttons.orientation = .horizontal
-        buttons.alignment = .centerY
-        buttons.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-
-        func heading(_ text: String) -> NSTextField {
-            let t = NSTextField(labelWithString: text)
-            t.font = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
-            return t
-        }
-        let cpButton = NSButton(title: "Password…", target: self, action: #selector(checkPointPassword))
-        let cpNote = note("Fills in the saved password when Check Point's login dialog opens; you approve on your phone. " +
-                          "Not at the office, which a company Mac recognizes by itself.", color: .secondaryLabelColor)
-        let cpViews: [NSView] = checkPoint.installed
-            ? [heading("Check Point"), checkPointAutoBox, officeBox, cpButton, cpNote] : []
-        reconnectBox.toolTip = "Not after you disconnect, and only while you are logged in with the screen unlocked."
-        officeBox.toolTip = "Ticked by itself at the office. Your own choice for a network is remembered."
-        openAtLoginBox.toolTip = "Starts VPN Auto Login when you log in, so it works after a restart."
-        openAtLoginBox.isHidden = !loginItemSupported
-
-        let v = NSStackView(views: [
-            heading("FortiClient"),
-            row("Email address:", emailField, "first.last@example.com"),
-            row("VPN IP prefix:", prefixField, "optional, e.g. 10.0."),
-            hint, reconnectBox] + cpViews + [heading("General"), openAtLoginBox, updateCheckBox, errorLabel, buttons])
-        v.orientation = .vertical
-        v.alignment = .leading
-        v.spacing = 10
-        v.setCustomSpacing(18, after: reconnectBox)
-        v.setCustomSpacing(18, after: cpNote)
-        v.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
-        v.translatesAutoresizingMaskIntoConstraints = false
-        v.widthAnchor.constraint(equalToConstant: contentWidth + 40).isActive = true   // the same margin left and right
-        w.contentView = v
-        settingsStack = v
-        w.setContentSize(v.fittingSize)
-        return w
+    private func restartScriptIfDue() {
+        guard scriptRestart.due else { return }
+        if scriptRestart.now(loginRunning: connectingTo != nil || dialogSeen != nil || fillingCode) { startWatcher() }
     }
 
     private func refresh() {
         var last = ""
-        var logAge: TimeInterval = 0
-        if let (line, age) = lastLogLine() {
+        if let (line, _) = lastLogLine() {
             last = line
-            logAge = age
             if last.count > 20 { last = String(last.dropFirst(11)) }   // drop the date, keep HH:MM:SS
             if last.count > 90 { last = String(last.prefix(90)) + "…" }
         }
@@ -1537,9 +1581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         accessibilityItem.isHidden = trusted
         let hasEmail = isValidEmail(readConf()["GMAIL_ACCOUNT"] ?? "")
         // a watcher that hangs writes nothing more; don't show "Filling in" forever
-        let busy = running && logAge < 180 && (last.contains("token dialog detected") || last.contains("got code"))
+        let busy = fortiChosen && fillingCode
         // a failed attempt stays the last log line until the next dialog appears
-        let failed = ["no AuthCode mail within", "failed to fill dialog", "code rejected",
+        let failed = fortiChosen && ["no AuthCode mail within", "failed to fill dialog", "code rejected",
                       "tunnel not up", "gave up: dialog closed", "cannot inspect windows"].contains { last.contains($0) }
         // short on purpose: the status sets the menu's width; the full line is in the tooltips
         statusLine.title = !trusted ? "Needs Accessibility permission"
@@ -1583,11 +1627,20 @@ extension AppDelegate {
         for i in statusItem.menu!.items where !i.isHidden {
             print(i.isSeparatorItem ? "----" : (i.state == .on ? "✓ " : "  ") + i.title)
         }
-        let w = buildSettingsWindow()
-        w.backgroundColor = .windowBackgroundColor
-        emailField.stringValue = "first.last@example.com"
-        for b in [reconnectBox, checkPointAutoBox, openAtLoginBox, updateCheckBox] { b.state = .on }
-        if let v = w.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "settings") }
+        var sample = SettingsValues(email: "first.last@example.com", fortiReconnect: true)
+        func draw(_ dark: Bool, _ suffix: String) {
+            let s = SettingsWindow(SettingsHost(values: { sample }, emailMayBeEmpty: { false }, change: { _ in }, password: {}, openLog: {}))
+            s.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            s.read(fields: true)
+            for t in s.tabs.names {
+                s.tabs.select(t)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                if let v = s.window.contentView?.superview { save(v, "settings-" + t.replacingOccurrences(of: " ", with: "-").lowercased() + suffix) }
+            }
+        }
+        draw(true, "-dark"); draw(false, "-light")
+        sample.forti = false
+        draw(true, "-no-forticlient")
         for (name, why) in [("offer", CheckPointLogin.Reason.offer), ("refused", .refused), ("paused", .paused), ("place", .menu)] {
             let a = why == .menu ? checkPoint.placeAlert() : checkPoint.passwordAlert(why).alert
             a.layout()

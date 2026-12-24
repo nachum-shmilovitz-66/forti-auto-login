@@ -33,8 +33,10 @@ VPN is up. Full-quality recording:
    0.1 s and moves the token dialog to a display corner as it appears (macOS keeps
    about a pixel of it on screen). If the watcher cannot fill it in (no mail, code
    rejected, watcher stopped, 150 s), the dialog is put back for you to type the code.
-1. `lib/token-dialog.applescript` polls System Events for a window of any `Forti*`
-   process that contains the text "Token Code" and a text field.
+1. The menu bar app looks every 2 seconds, without starting a program, for a window of
+   any `Forti*` process that contains the text "Token Code" and a text field, and tells
+   the script when there is one. Run from Terminal, the script looks by itself with
+   `lib/token-dialog.applescript`.
 2. `lib/gmail-code.applescript` walks every Gmail tab in every Chrome window (each
    Chrome profile has its own cookies) and, from inside the tab, fetches Gmail's
    unread-inbox Atom feed for account indexes `/u/0` to `/u/5`. It keeps the feed whose
@@ -47,8 +49,9 @@ VPN is up. Full-quality recording:
    focus. It returns the newest `AuthCode` mail issued after the dialog appeared.
 3. The code is typed into the dialog and OK is clicked; the app you were working in
    gets the focus back.
-4. `vpn-auto-login.sh` waits until a new `utun` address shows up that was not there
-   when the dialog appeared (any FortiClient connection, not only PreProd), then
+4. `vpn-auto-login.sh` waits until macOS reports FortiClient's own VPN service as
+   connected (any FortiClient connection; another VPN that connects
+   meanwhile does not count), then
    `lib/close-main-window.applescript` closes the FortiClient window. The app keeps
    running in the menu bar. Set `VPN_IP_PREFIX` (e.g. `10.0.`) to require a specific
    subnet instead.
@@ -70,8 +73,14 @@ and disconnects Check Point. All of this shows only when Check Point is installe
 - **One try per dialog.** If the login does not go through (the dialog comes back within
   5 minutes, or is still waiting after 90 seconds), automatic login is paused, so a changed
   password cannot lock your account. The app then asks, now and
-  each time the dialog opens: enter the password again, or try the saved one again
-  (**Resume Automatic Login** in the menu does the same). (**Show password** in the save window helps against typos.)
+  each time the dialog opens: enter the password again, or try the saved one again.
+  Picking Connect in the menu tries it again too, except after Check Point refused the
+  password. **Show password** in the save window helps against typos.
+- A login you cancel does not count as one that failed (up to twice in a row). Check
+  Point's own log tells the two apart.
+- **Reconnect when the VPN drops** in Settings: when the connection goes down and you did
+  not disconnect it, the app connects again after 10 seconds. One try per drop, because
+  you approve every login on your phone; not at the office, not while the screen is locked.
 - **Not at the office:** on a Mac that belongs to a company domain, the app notices by itself that
   it is at the office, because the network's DNS servers know the company's login servers
   there. Check Point is then left alone. If a network does not answer, the app asks once
@@ -86,6 +95,13 @@ and disconnects Check Point. All of this shows only when Check Point is installe
   this app can read without macOS asking you. It is never written to a file or the log,
   and it goes only to a process with Check Point's own code signature.
 - Check that your company allows a saved VPN password before you use this.
+
+## Two VPNs side by side
+
+FortiClient and Check Point are handled independently. A question about one is an ordinary
+window: the menu and the other VPN go on meanwhile. The checkboxes in the General tab of Settings choose
+which of the two the app looks after; one that is off is left alone and not in the menu. While FortiClient is connecting, the
+menu has **Cancel Connecting**; a login you cancel is not tried again by itself.
 
 ## Setup
 
@@ -114,7 +130,7 @@ opened at most once per dialog, and never when a signed-in tab exists.
 
 Log: `~/Library/Logs/vpn-auto-login.log`. `FC_DEBUG=1 ./vpn-auto-login.sh --test-gmail`
 traces every Chrome tab tried. Timing tunables via env:
-`MAIL_TIMEOUT` (120 s), `CONNECT_TIMEOUT` (90 s), `CLOSE_DELAY` (3 s), `DIALOG_POLL` (1.5 s).
+`MAIL_TIMEOUT` (120 s), `CONNECT_TIMEOUT` (90 s), `CLOSE_DELAY` (3 s), `DIALOG_POLL` (1.5 s, only from Terminal).
 
 ## First run (permissions)
 
@@ -144,7 +160,7 @@ only copy on the Mac is the one `make-pkg.sh`'s installer puts in /Applications;
 test a build without installing it, quit the installed app and open the build. Filled shield = handling a dialog right now. Its menu
 shows a short status (hover it for the last log line), FortiClient's connections
 (`Connect to <name>` for each, or `Disconnect <name>` while connected), the same for
-Check Point, and offers Settings…, Open Log, Restart Watcher, Report a Problem…, Check for Updates…, About (version and GitHub link), Quit.
+Check Point, and offers Settings…, Restart Code Filling (starts again the part that fills in the FortiClient code), Report a Problem…, Check for Updates…, About (version and GitHub link), Quit.
 
 **Reconnect when the VPN drops** in Settings (off by default, saved as `AUTO_RECONNECT="1"` in the config file)
 connects the last connection again when it drops, including after the Mac slept,
@@ -172,10 +188,13 @@ without installing: `defaults write com.nshmilovitz.fortiautologin FALUpdateTest
 makes the app act as 1.0.0 and stop before opening Installer (`defaults delete` the
 key afterwards).
 
-Settings… is a small window with all the options: email address (validated), VPN prefix
-and reconnecting for FortiClient; automatic login, the office and the password for Check
-Point; open at login and the daily update check. It writes `~/.vpn-auto-login.conf`, which the script sources
-after its CONFIG block, and restarts the watcher. Non-technical colleagues never touch the script. The Finder
+Settings… has three tabs. **General**: which VPN apps to look after, open at login, the
+daily update check and Open Log. **FortiClient**: email address (validated), VPN prefix and
+reconnecting. **Check Point** (only when it is installed): automatic login, the password,
+reconnecting and the office. Changes take effect at once, a text when you leave its field;
+one that is not valid is not saved. The app writes `~/.vpn-auto-login.conf`, which the script
+reads (never sources) after its CONFIG block, and restarts the script when the address or
+prefix changed, after a login that is under way. Non-technical colleagues never touch the script. The Finder
 icon is FortiClient's own. Grant the same permissions on first launch. The first
 launch also registers the app to open at login (`SMAppService`, macOS 13 and later),
 once; Open at login in Settings switches it off and on again, and the app never
@@ -263,6 +282,7 @@ https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases.
 | 1.0.6   | 2026-12-24 | The update offer has a View on GitHub button that opens the release's page. Notifications from the app are its own: clicking "Version X is available" opens the update offer instead of Script Editor (macOS asks once whether the app may send notifications). Only one update offer opens at a time. Unit tests for the release page link. |
 | 1.1.0   | 2026-12-24 | New name: VPN Auto Login (was Forti Auto Login); settings, permissions and log move over, and the old app is replaced. Check Point: the password saved in the Keychain is filled into the login dialog and Connect is pressed, with an offer to save it when the dialog opens (with Show password); one try per dialog, then it pauses and asks, so a wrong password cannot lock the account. Automatic Check Point login can be turned off per network, for the office. The menu and Settings have a section for each VPN app. Cmd+V works in the app's text fields. |
 | 1.1.1   | 2026-12-24 | The app detects the office by itself (it asks the network's DNS servers for the company's login servers) and asks the user only when the network does not tell, once per network. Connect and Disconnect for Check Point in the menu, with its state; the menu keeps the actions, and all options are in Settings. Fix: a Check Point login that went through is recognized, so the next one no longer looks like a failed try. |
+| 1.1.5   | 2026-12-24 | The two VPNs no longer hold each other up: a question about one leaves the menu and the other VPN working, and a Check Point connection is not mistaken for FortiClient's. FortiClient: the last connection is first in the menu, Cancel Connecting, the menu follows FortiClient at once when a login is cancelled or fails, and the token dialog of the next try is filled in. Check Point: reconnects when the VPN drops (one try, not after you disconnect, not at the office), a cancelled login no longer counts as a failed one, and Connect replaces Resume Automatic Login. Settings chooses which VPN apps to look after. Settings has tabs and no Save button, with Open Log in General. Restart Watcher is now called Restart Code Filling. **Update from any older version:** they started a small program about every 2 seconds, which left connections open in macOS's WindowServer, and after days or weeks of running that could log you out of the Mac. The app now looks for the token dialog itself. |
 
 To cut a new release: bump the patch number in `VERSION`, then
 
