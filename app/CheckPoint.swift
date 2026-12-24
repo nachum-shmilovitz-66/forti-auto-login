@@ -134,6 +134,15 @@ final class CheckPointLogin {
         }
     }
 
+    // the dialog closes before the approval on the phone, so look until it is connected
+    private func awaitLogin(until end: Date) {
+        refreshStatus {
+            if self.site?.connected ?? false { self.log("checkpoint: connected"); return }
+            guard Date() < end else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.awaitLogin(until: end) }
+        }
+    }
+
     func connect(_ failed: @escaping (String) -> Void) {
         guard pending == nil, let s = site else { return }
         log("checkpoint: menu: connect to \(s.name)")
@@ -209,7 +218,7 @@ final class CheckPointLogin {
         if seen == .ready, Date() < leftAlone { policy.leaveAlone() }
         if seen == .none, pressed {   // the dialog is gone after our login: did it go through?
             pressed = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.refreshStatus() }
+            awaitLogin(until: Date().addingTimeInterval(150))
         }
         if seen == .ready, Date() >= askedUntil {
             guard automatic else { return }
