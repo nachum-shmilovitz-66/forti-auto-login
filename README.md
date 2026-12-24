@@ -62,8 +62,8 @@ release and sends no data about you (it can be turned off in Settings).
 
 When Check Point's login dialog opens and no password is saved, the app offers to save
 it: **Save & Connect**, **Not Now** or **Don't Ask Again** (Not Now twice counts as Don't
-Ask Again). **Password…** in the menu's Check Point section saves, changes or removes it at any
-time; the item shows only when Check Point is installed.
+Ask Again). **Password…** in Settings saves, changes or removes it at any time. The menu connects
+and disconnects Check Point. All of this shows only when Check Point is installed.
 
 - With a password saved, the app fills it in and presses Connect. The approval on your
   phone stays yours. The user name must already be in the dialog (Check Point remembers it).
@@ -75,8 +75,11 @@ time; the item shows only when Check Point is installed.
 - **Not at the office:** on a Mac that belongs to a company domain, the app notices by itself that
   it is at the office, because the network's DNS servers know the company's login servers
   there. Check Point is then left alone. If a network does not answer, the app asks once
-  and remembers the answer for that network. **Don't Log In on This Network** in the menu
-  shows the result and changes it; on other Macs, tick it once at the office.
+  and remembers the answer for that network. **This network is the office** in Settings
+  shows the result and changes it; on other Macs, tick it once at the office. Connect in
+  the menu logs in anywhere.
+- **Log in automatically** in Settings turns all of this off; Connect in the menu still
+  fills in the password.
 - If you start typing a password yourself, that dialog is left alone. Nothing is filled
   in while the screen is locked.
 - The password is an item in your login Keychain ("VPN Auto Login - Check Point") that only
@@ -140,11 +143,10 @@ stays inside the project (the `.noindex` folder keeps it out of Spotlight), so t
 only copy on the Mac is the one `make-pkg.sh`'s installer puts in /Applications; to
 test a build without installing it, quit the installed app and open the build. Filled shield = handling a dialog right now. Its menu
 shows a short status (hover it for the last log line), FortiClient's connections
-(`Connect to <name>` for each, or `Disconnect <name>` while connected), an
-**Auto-Reconnect** switch, and offers Open Log, Restart Watcher, Settings…, Report a
-Problem…, Check for Updates…, About (version and GitHub link), Quit.
+(`Connect to <name>` for each, or `Disconnect <name>` while connected), the same for
+Check Point, and offers Settings…, Open Log, Restart Watcher, Report a Problem…, Check for Updates…, About (version and GitHub link), Quit.
 
-Auto-Reconnect (off by default, saved as `AUTO_RECONNECT="1"` in the config file)
+**Reconnect when the VPN drops** in Settings (off by default, saved as `AUTO_RECONNECT="1"` in the config file)
 connects the last connection again when it drops, including after the Mac slept,
 through the same hidden-dialog flow. It does not reconnect after a disconnect from
 this menu or from FortiClient (FortiClient logs "VPN stopped by user" in
@@ -170,12 +172,13 @@ without installing: `defaults write com.nshmilovitz.fortiautologin FALUpdateTest
 makes the app act as 1.0.0 and stop before opening Installer (`defaults delete` the
 key afterwards).
 
-Settings… is a small window for the email address (validated), VPN prefix and the
-daily update check; it writes `~/.vpn-auto-login.conf`, which the script sources
+Settings… is a small window with all the options: email address (validated), VPN prefix
+and reconnecting for FortiClient; automatic login, the office and the password for Check
+Point; open at login and the daily update check. It writes `~/.vpn-auto-login.conf`, which the script sources
 after its CONFIG block, and restarts the watcher. Non-technical colleagues never touch the script. The Finder
 icon is FortiClient's own. Grant the same permissions on first launch. The first
 launch also registers the app to open at login (`SMAppService`, macOS 13 and later),
-once; the menu's Open at Login switches it off and on again, and the app never
+once; Open at login in Settings switches it off and on again, and the app never
 re-registers itself after it was turned off. On macOS 12, add the app to System
 Settings > General > Login Items by hand. Start by hand:
 

@@ -20,7 +20,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private var accessibilityItem: NSMenuItem!
-    private var loginItem: NSMenuItem!
     private var reportItem: NSMenuItem!
     private var updateItem: NSMenuItem!
     private var watcher: Process?
@@ -29,10 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var updateTimer: Timer?
     private lazy var checkPoint = CheckPointLogin(log: { [weak self] in self?.appLog($0) },
                                                   notify: { [weak self] in self?.notify($0) })
-    private var checkPointItem: NSMenuItem!
+    private var checkPointItem: NSMenuItem!    // Connect to … / Disconnect …
     private var checkPointResumeItem: NSMenuItem!
     private var checkPointHeader: NSMenuItem!
-    private var checkPointOffItem: NSMenuItem!
     private var checkPointEnd: NSMenuItem!
     // the script and its lib/ are copied into Contents/Resources by make-app.sh;
     // FALScriptPath in Info.plist can override that for development
@@ -44,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let emailField = NSTextField()
     private let errorLabel = NSTextField(labelWithString: "")
     private let prefixField = NSTextField()
+    private let reconnectBox = NSButton(checkboxWithTitle: "Reconnect when the VPN drops", target: nil, action: nil)
+    private let checkPointAutoBox = NSButton(checkboxWithTitle: "Log in automatically", target: nil, action: nil)
+    private let officeBox = NSButton(checkboxWithTitle: "This network is the office", target: nil, action: nil)
+    private let openAtLoginBox = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
     private let updateCheckBox = NSButton(checkboxWithTitle: "Check for updates once a day", target: nil, action: nil)
 
     // Settings, state and log kept their old names until 1.0.6 (Forti Auto Login).
@@ -122,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         updateTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             self?.maybeCheckForUpdate()
         }
+        if checkPoint.installed { checkPoint.refreshStatus() }
         refresh()
     }
 
@@ -137,20 +140,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // the menu opens (menuNeedsUpdate), then come the items for the app itself
         checkPointHeader = sectionTitle("Check Point")
         menu.addItem(checkPointHeader)
-        checkPointItem = menu.addItem(withTitle: "Password…", action: #selector(checkPointPassword), keyEquivalent: "")
-        checkPointItem.toolTip = "Saves the password in your Keychain; it is filled in when Check Point's login dialog opens."
+        checkPointItem = menu.addItem(withTitle: "Connect", action: nil, keyEquivalent: "")
         checkPointResumeItem = menu.addItem(withTitle: "Resume Automatic Login", action: #selector(resumeCheckPoint), keyEquivalent: "")
         checkPointResumeItem.toolTip = "The last automatic login did not go through, so it is paused."
-        checkPointOffItem = menu.addItem(withTitle: "Don't Log In on This Network", action: #selector(toggleCheckPointHere), keyEquivalent: "")
-        checkPointOffItem.toolTip = "Ticked by itself at the office. Your own choice for a network is remembered."
         checkPointEnd = NSMenuItem.separator()
         menu.addItem(checkPointEnd)
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Open Log", action: #selector(openLog), keyEquivalent: "l")
         menu.addItem(withTitle: "Restart Watcher", action: #selector(restartWatcher), keyEquivalent: "r")
-        loginItem = menu.addItem(withTitle: "Open at Login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
-        loginItem.toolTip = "Starts VPN Auto Login when you log in, so it works after a restart."
-        loginItem.isHidden = !loginItemSupported
         // only shown while the Accessibility grant is missing
         accessibilityItem = menu.addItem(withTitle: "Grant Accessibility Permission…",
                                          action: #selector(openAccessibility), keyEquivalent: "")
@@ -290,10 +287,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
     @objc private func checkPointPassword() { checkPoint.askPassword(.menu) }
-    @objc private func toggleCheckPointHere() {
-        let off = OfficeNetwork.place != .office
-        if OfficeNetwork.mark(off) {
-            appLog("checkpoint: automatic login \(off ? "off" : "on") on this network")
+    private func setOffice(_ office: Bool) {
+        if OfficeNetwork.mark(office) {
+            appLog("checkpoint: the user says this network is \(office ? "" : "not ")the office")
         } else {
             alert("This network can't be recognized", "Connect to the network first, then try again.")
         }
@@ -361,13 +357,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return String(line[line.index(after: open)..<close])
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        loginItem.state = openAtLogin ? .on : .off   // may have changed in System Settings
+    private func showCheckPoint() {
         let cp = checkPoint.installed
-        for i in [checkPointHeader, checkPointItem, checkPointOffItem, checkPointEnd] { i?.isHidden = !cp }
+        for i in [checkPointHeader, checkPointEnd] { i?.isHidden = !cp }
         checkPointResumeItem.isHidden = !cp || !checkPoint.paused
-        checkPointOffItem.state = OfficeNetwork.place == .office ? .on : .off
-        if cp { checkPointHeader.title = "Check Point · " + checkPoint.summary }
+        checkPointItem.isHidden = !cp || checkPoint.site == nil
+        guard cp else { return }
+        checkPointHeader.title = "Check Point · " + checkPoint.summary
+        guard let site = checkPoint.site else { return }
+        // an item without an action is shown disabled
+        if checkPoint.pending != nil {
+            checkPointItem.title = site.name + ": " + checkPoint.summary
+            checkPointItem.action = nil
+        } else if site.connected || site.changing {
+            checkPointItem.title = "Disconnect " + site.name
+            checkPointItem.action = #selector(disconnectCheckPoint)
+        } else {
+            checkPointItem.title = "Connect to " + site.name
+            checkPointItem.action = #selector(connectCheckPoint)
+        }
+    }
+
+    @objc private func connectCheckPoint() {
+        checkPoint.connect { [weak self] in self?.alert("Check Point could not connect", $0) }
+    }
+
+    @objc private func disconnectCheckPoint() {
+        checkPoint.disconnect { [weak self] in self?.alert("Check Point could not disconnect", $0) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        showCheckPoint()   // the state from before; the current one follows while the menu is open
+        if checkPoint.installed { checkPoint.refreshStatus { [weak self] in self?.showCheckPoint() } }
         vpnItems.forEach { menu.removeItem($0) }
         vpnItems = []
         let profiles = vpnProfiles
@@ -400,11 +421,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 items.append(i)
             }
         }
-        let auto = NSMenuItem(title: "Auto-Reconnect", action: #selector(toggleAutoReconnect), keyEquivalent: "")
-        auto.state = autoReconnect ? .on : .off
-        auto.toolTip = "Connects again when the VPN drops. Not after you disconnect, " +
-            "and only while you are logged in with the screen unlocked."
-        items.append(auto)
         items.append(.separator())
         for (n, item) in items.enumerated() { menu.insertItem(item, at: 2 + n) }
         vpnItems = items
@@ -735,10 +751,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if SMAppService.mainApp.status != .enabled { _ = setOpenAtLogin(true) }
     }
 
-    @objc private func toggleOpenAtLogin() {
+    private func changeOpenAtLogin(_ on: Bool) {
         guard #available(macOS 13, *) else { return }
         // usually blocked because it was turned off in System Settings; switch it there
-        if !setOpenAtLogin(!openAtLogin) { SMAppService.openSystemSettingsLoginItems() }
+        if !setOpenAtLogin(on) { SMAppService.openSystemSettingsLoginItems() }
     }
 
     private func setOpenAtLogin(_ on: Bool) -> Bool {
@@ -773,10 +789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private var autoReconnect: Bool { readConf()["AUTO_RECONNECT"] == "1" }
 
-    @objc private func toggleAutoReconnect() {
-        var conf = readConf()
-        conf["AUTO_RECONNECT"] = autoReconnect ? "" : "1"
-        writeConf(conf)
+    private func autoReconnectChanged() {
         reconnect = nil
         wasConnected = vpnState() == "Connected"
         appLog("auto-reconnect: " + (autoReconnect ? "on" : "off"))
@@ -1359,6 +1372,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let conf = readConf()
         emailField.stringValue = conf["GMAIL_ACCOUNT"] ?? ""
         prefixField.stringValue = conf["VPN_IP_PREFIX"] ?? ""
+        reconnectBox.state = autoReconnect ? .on : .off
+        checkPointAutoBox.state = checkPoint.automatic ? .on : .off
+        officeBox.state = OfficeNetwork.place == .office ? .on : .off
+        openAtLoginBox.state = openAtLogin ? .on : .off   // may have changed in System Settings
         updateCheckBox.state = conf["UPDATE_CHECK"] == "0" ? .off : .on
         showError("")
         NSApp.activate(ignoringOtherApps: true)
@@ -1387,12 +1404,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             NSSound.beep()
             return
         }
-        var conf = readConf()   // keeps AUTO_RECONNECT
+        let reconnectBefore = autoReconnect
+        var conf = readConf()
+        conf["AUTO_RECONNECT"] = reconnectBox.state == .on ? "1" : ""
         conf["GMAIL_ACCOUNT"] = email
         conf["VPN_IP_PREFIX"] = prefix
         conf["UPDATE_CHECK"] = updateCheckBox.state == .on ? "" : "0"   // on unless turned off
         writeConf(conf)
         settingsWindow?.orderOut(nil)
+        if autoReconnect != reconnectBefore { autoReconnectChanged() }
+        if loginItemSupported, (openAtLoginBox.state == .on) != openAtLogin { changeOpenAtLogin(openAtLoginBox.state == .on) }
+        if checkPoint.installed {
+            if (checkPointAutoBox.state == .on) != checkPoint.automatic { checkPoint.automatic = checkPointAutoBox.state == .on }
+            if (officeBox.state == .on) != (OfficeNetwork.place == .office) { setOffice(officeBox.state == .on) }
+        }
         startWatcher()
         refresh()
     }
@@ -1470,19 +1495,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             return t
         }
         let cpButton = NSButton(title: "Password…", target: self, action: #selector(checkPointPassword))
-        let cpNote = note("Filled in when Check Point's login dialog opens. You approve on your phone. " +
-                          "At the office nothing is filled in.", color: .secondaryLabelColor)
-        let cpViews: [NSView] = checkPoint.installed ? [heading("Check Point"), cpButton, cpNote] : []
+        let cpNote = note("Fills in the saved password when Check Point's login dialog opens; you approve on your phone. " +
+                          "Not at the office, which a company Mac recognizes by itself.", color: .secondaryLabelColor)
+        let cpViews: [NSView] = checkPoint.installed
+            ? [heading("Check Point"), checkPointAutoBox, officeBox, cpButton, cpNote] : []
+        reconnectBox.toolTip = "Not after you disconnect, and only while you are logged in with the screen unlocked."
+        officeBox.toolTip = "Ticked by itself at the office. Your own choice for a network is remembered."
+        openAtLoginBox.toolTip = "Starts VPN Auto Login when you log in, so it works after a restart."
+        openAtLoginBox.isHidden = !loginItemSupported
 
         let v = NSStackView(views: [
             heading("FortiClient"),
             row("Email address:", emailField, "first.last@example.com"),
             row("VPN IP prefix:", prefixField, "optional, e.g. 10.0."),
-            hint] + cpViews + [heading("General"), updateCheckBox, errorLabel, buttons])
+            hint, reconnectBox] + cpViews + [heading("General"), openAtLoginBox, updateCheckBox, errorLabel, buttons])
         v.orientation = .vertical
         v.alignment = .leading
         v.spacing = 10
-        v.setCustomSpacing(18, after: hint)
+        v.setCustomSpacing(18, after: reconnectBox)
         v.setCustomSpacing(18, after: cpNote)
         v.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         v.translatesAutoresizingMaskIntoConstraints = false
@@ -1547,12 +1577,16 @@ extension AppDelegate {
         }
         buildMenu()
         menuNeedsUpdate(statusItem.menu!)
+        var known = false
+        checkPoint.refreshStatus { self.showCheckPoint(); known = true }
+        while !known { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         for i in statusItem.menu!.items where !i.isHidden {
             print(i.isSeparatorItem ? "----" : (i.state == .on ? "✓ " : "  ") + i.title)
         }
         let w = buildSettingsWindow()
         w.backgroundColor = .windowBackgroundColor
         emailField.stringValue = "first.last@example.com"
+        for b in [reconnectBox, checkPointAutoBox, openAtLoginBox, updateCheckBox] { b.state = .on }
         if let v = w.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "settings") }
         for (name, why) in [("offer", CheckPointLogin.Reason.offer), ("refused", .refused), ("paused", .paused), ("place", .menu)] {
             let a = why == .menu ? checkPoint.placeAlert() : checkPoint.passwordAlert(why).alert

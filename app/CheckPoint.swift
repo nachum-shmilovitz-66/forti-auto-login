@@ -91,6 +91,12 @@ final class CheckPointLogin {
     private var dialogFrame: CGRect?   // where the dialog is, to ask on the same screen
     private var hasPassword = CheckPointKeychain.exists
     private let store = UserDefaults.standard
+    private(set) var site: CheckPointSite?   // as of the last refreshStatus
+    private(set) var pending: String?        // a connect or disconnect from the menu is under way
+    private var askedUntil = Date.distantPast      // Connect was picked in the menu: fill in, wherever this is
+    private var leftAlone = Date.distantPast       // Disconnect was picked: do not log in again by ourselves
+    private var pressed = false
+    private var sawDialog = false
 
     init(log: @escaping (String) -> Void, notify: @escaping (String) -> Void) {
         self.log = log
@@ -104,9 +110,72 @@ final class CheckPointLogin {
     var installed: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: CheckPointLogin.bundleID) != nil }
     var paused: Bool { policy.paused && hasPassword }
 
+    var automatic: Bool {
+        get { !store.bool(forKey: "checkPointAutoOff") }
+        set { store.set(!newValue, forKey: "checkPointAutoOff"); log("checkpoint: automatic login " + (newValue ? "on" : "off")) }
+    }
+
     // for the menu's section title
     var summary: String {
-        OfficeNetwork.place == .office ? "off at the office" : !hasPassword ? "no password saved" : policy.paused ? "paused" : "automatic login on"
+        if let p = pending { return p }
+        if let s = site, s.connected { return "connected to " + s.name }
+        if let s = site, s.changing { return s.status.lowercased() + "…" }
+        guard automatic else { return "automatic login off" }
+        return OfficeNetwork.place == .office ? "off at the office" : !hasPassword ? "no password saved" : policy.paused ? "paused" : "automatic login on"
+    }
+
+    // MARK: connect and disconnect from the menu
+
+    func refreshStatus(_ done: (() -> Void)? = nil) {
+        CheckPointTool.run(["info"]) { ok, out in
+            self.site = ok ? CheckPointSite.main(CheckPointSite.parse(out)) : nil
+            if self.site?.connected ?? false, self.policy.lastTry != nil { self.policy.wentThrough(); self.persist() }
+            done?()
+        }
+    }
+
+    func connect(_ failed: @escaping (String) -> Void) {
+        guard pending == nil, let s = site else { return }
+        log("checkpoint: menu: connect to \(s.name)")
+        pending = "connecting…"
+        leftAlone = .distantPast
+        askedUntil = Date().addingTimeInterval(60)
+        sawDialog = false
+        let go = {
+            // it may wait until the login is approved on the phone
+            CheckPointTool.run(["connectgui", "-s", s.name], limit: 120) { ok, out in
+                self.pending = nil
+                self.refreshStatus()
+                // once its dialog was open, Check Point itself tells the user what happened
+                if !ok, !out.isEmpty, !self.sawDialog {
+                    self.log("checkpoint: menu: connect failed: \(out)")
+                    failed(out)
+                }
+            }
+        }
+        // connectgui needs Check Point's own app to be running
+        if NSRunningApplication.runningApplications(withBundleIdentifier: CheckPointLogin.bundleID).isEmpty,
+           let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CheckPointLogin.bundleID) {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: go)
+            }
+        } else { go() }
+    }
+
+    func disconnect(_ failed: @escaping (String) -> Void) {
+        guard pending == nil, let s = site else { return }
+        log("checkpoint: menu: disconnect \(s.name)")
+        pending = "disconnecting…"
+        askedUntil = .distantPast
+        leftAlone = Date().addingTimeInterval(60)
+        CheckPointTool.run(["disconnect"]) { _, out in
+            self.refreshStatus {   // its state says more than the tool's exit code
+                self.pending = nil
+                guard self.site?.connected ?? false else { return }
+                self.log("checkpoint: menu: disconnect failed: \(out)")
+                failed(out)
+            }
+        }
     }
 
     private func persist() {
@@ -135,8 +204,15 @@ final class CheckPointLogin {
     private func handle(_ seen: CheckPointPolicy.Seen, _ dialog: Dialog?, _ userPresent: Bool) {
         guard !asking else { return }
         dialogFrame = dialog?.frame
+        if seen != .none, seen != .unknown { sawDialog = true }
         var place = Place.outside
-        if seen == .ready {
+        if seen == .ready, Date() < leftAlone { policy.leaveAlone() }
+        if seen == .none, pressed {   // the dialog is gone after our login: did it go through?
+            pressed = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.refreshStatus() }
+        }
+        if seen == .ready, Date() >= askedUntil {
+            guard automatic else { return }
             guard let p = OfficeNetwork.freshPlace else { return }   // a later tick has the answer
             place = p
         }
@@ -187,6 +263,7 @@ final class CheckPointLogin {
                         self.log("checkpoint: not filled in: \(p)")
                         self.notify("Could not fill in the Check Point password: \(p)")
                     } else {
+                        self.pressed = true
                         self.log("checkpoint: pressed Connect; waiting for the approval on the phone")
                     }
                 }
@@ -281,7 +358,7 @@ final class CheckPointLogin {
                 if why == .paused { resume(); return }
                 if offer {
                     store.set(true, forKey: "checkPointDontOffer")
-                    log("checkpoint: will not offer to save the password again (Password… in the menu still can)")
+                    log("checkpoint: will not offer to save the password again (Password… in Settings still can)")
                 } else {
                     let status = CheckPointKeychain.remove()
                     log("checkpoint: password removed from the Keychain (status \(status))")
@@ -294,7 +371,7 @@ final class CheckPointLogin {
                 let no = store.integer(forKey: "checkPointNotNow") + 1
                 if why != .menu && no >= 2 {
                     store.set(true, forKey: "checkPointDontOffer")
-                    log("checkpoint: Not Now picked twice; will not ask again (Password… in the menu still can)")
+                    log("checkpoint: Not Now picked twice; will not ask again (Password… in Settings still can)")
                 } else if why != .menu { store.set(no, forKey: "checkPointNotNow") }
                 return
             }

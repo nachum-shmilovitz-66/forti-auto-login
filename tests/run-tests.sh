@@ -194,6 +194,16 @@ func unsure(_ t: Double) -> CheckPointPolicy.Action { p.step(.ready, now: t0.add
 check("unsure: asks once, fills nothing", [unsure(0), unsure(2), unsure(200)], [.askPlace, .nothing, .nothing])
 p.placeAnswered()
 check("unsure, then not the office: fills", [go(.ready, 202)], [.fill])
+p.wentThrough()
+check("a new dialog soon after a good login: fills", [go(.none, 210), go(.ready, 220)], [.nothing, .fill])
+p = CheckPointPolicy(); _ = go(.none, 0); p.leaveAlone()
+check("dialog right after Disconnect: left alone, the next one is not", [go(.ready, 1), go(.ready, 200), go(.none, 201), go(.ready, 202)], [.nothing, .nothing, .nothing, .fill])
+let info = "\nTrac connections:\n\nConn Old VPN: \n\tgw: 192.0.2.1\n\tstatus: Idle\n\tactive site: false\nConn Work VPN: \n\tgw: 192.0.2.2\n\tstatus: Connected\n\tactive site: true\n\tgateway list: \n\t*(Connected)\tGW-1\n\t (Idle)\tGW-2\n"
+let sites = CheckPointSite.parse(info)
+same("trac info: names", sites.map { $0.name }.joined(separator: ","), "Old VPN,Work VPN")
+same("trac info: the connected one", CheckPointSite.main(sites).map { "\($0.name) \($0.connected)" }, "Work VPN true")
+same("trac info: idle, the active one", CheckPointSite.main(CheckPointSite.parse(info.replacingOccurrences(of: "status: Connected", with: "status: Idle"))).map { "\($0.name) \($0.connected)" }, "Work VPN false")
+same("trac info: nothing usable", CheckPointSite.main(CheckPointSite.parse("Service is not running"))?.name, nil)
 SWIFT
     if swiftc -swift-version 5 -o "$T/cp/run" "$T/cp/"*.swift 2>"$T/cp/err"; then
         while IFS='|' read -r r name; do [[ "$r" == ok ]] && ok "$name" || bad "$name"; done < <("$T/cp/run")
@@ -206,6 +216,8 @@ fi
 # the password must never reach a command line, a file, the log or a notification
 eq "Check Point code starts no program and writes no file" \
     "$(grep -cE 'Process\(\)|osascript|write\(to|FileHandle|NSPasteboard' "$DIR/app/CheckPoint.swift")" "0"
+eq "the part that runs Check Point's tool never touches the password" \
+    "$(grep -cE 'Keychain\.|SecItem|password: ' "$DIR/app/CheckPointTool.swift")" "0"
 
 echo "scripts compile"
 for f in "$DIR"/lib/*.applescript; do

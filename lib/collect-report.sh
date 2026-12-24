@@ -94,6 +94,7 @@ if [[ -d "$CP_APP" ]]; then
     kv checkpoint_version "$(defaults read "$CP_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
     kv checkpoint_paused "$(defaults read com.nshmilovitz.fortiautologin checkPointPaused 2>/dev/null || echo 0)"
     kv checkpoint_dont_offer "$(defaults read com.nshmilovitz.fortiautologin checkPointDontOffer 2>/dev/null || echo 0)"
+    kv checkpoint_auto_off "$(defaults read com.nshmilovitz.fortiautologin checkPointAutoOff 2>/dev/null || echo 0)"
     kv checkpoint_off_networks "$(defaults read com.nshmilovitz.fortiautologin checkPointOffNetworks 2>/dev/null | grep -cE 'router:|domain:')"
 fi
 kv run_from "$([[ -n "${FAL_APP_PATH:-}" ]] && echo app || echo terminal)"
@@ -120,7 +121,7 @@ if [[ -n "${FAL_WATCHER_RUNNING:-}" ]]; then
     kv watcher_running "$([[ "$FAL_WATCHER_RUNNING" == 1 ]] && echo yes || echo no)"
     [[ "$FAL_WATCHER_RUNNING" == 1 ]] || finding "The app's watcher is not running (script crashed or failed to start). Use Restart Watcher; see log.txt for its last lines."
 fi
-(( NWATCH == 0 )) && finding "No watcher process is running, so no token dialog is handled. Start the app (and turn on Open at Login in its menu so it starts after a reboot)."
+(( NWATCH == 0 )) && finding "No watcher process is running, so no token dialog is handled. Start the app (and turn on Open at login in its Settings so it starts after a reboot)."
 (( NWATCH > 1 ))  && finding "$NWATCH watcher processes are running (app and Terminal, or two app copies). They fight over the same dialog: keep only one."
 
 SIG="unknown"; COPIES=""
@@ -131,7 +132,7 @@ elif [[ "$LOGIN_ITEMS" == *"VPN Auto Login"* ]]; then kv login_item yes
 elif [[ "$LOGIN_ITEMS" == *"timed out"* ]] || denied "$LOGIN_ITEMS"; then kv login_item unknown
 else
     kv login_item no
-    finding "VPN Auto Login does not open at login, so after a restart nothing handles the dialog until the app is opened. Turn on Open at Login in its menu (macOS 12: System Settings > General > Login Items, add it)."
+    finding "VPN Auto Login does not open at login, so after a restart nothing handles the dialog until the app is opened. Turn on Open at login in its Settings (macOS 12: System Settings > General > Login Items, add it)."
 fi
 {
     section "app bundle"; echo "${APP:-not running from an app bundle}"

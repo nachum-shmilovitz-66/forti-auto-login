@@ -3,8 +3,8 @@
 //
 // A wrong password sent again and again locks the account, and every try sends an
 // approval request to the user's phone. So: one try per dialog, and when the dialog
-// comes back soon after a try, stop until the user says so (Resume Check Point
-// Login in the menu, or saving a password).
+// comes back soon after a try, stop until the user says so (Resume
+// Automatic Login in the menu, or saving a password).
 
 import Foundation
 
@@ -91,9 +91,42 @@ struct CheckPointPolicy {
     // the same dialog is still not tried twice
     mutating func notSent() { lastTry = nil }
 
+    // the login went through, so a dialog soon after it is a new login
+    mutating func wentThrough() { lastTry = nil }
+
+    // the user disconnected from the menu: a dialog that follows is not answered
+    mutating func leaveAlone() { handsOff = true }
+
     // the user told whether this is the office
     mutating func placeAnswered() { offeredThis = false }
 
     // the user saved a password or picked Resume
     mutating func reset() { self = CheckPointPolicy() }
+}
+
+// What `trac info`, Check Point's own command line tool, says about its connections
+struct CheckPointSite: Equatable {
+    var name: String, status = "", active = false
+    var connected: Bool { status == "Connected" }
+    var changing: Bool { status.lowercased().contains("connecting") }   // Connecting, Reconnecting, Disconnecting
+
+    static func parse(_ text: String) -> [CheckPointSite] {
+        var sites: [CheckPointSite] = []
+        for line in text.split(separator: "\n") {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            if l.hasPrefix("Conn "), l.hasSuffix(":") {
+                sites.append(CheckPointSite(name: String(l.dropFirst(5).dropLast())))
+            } else if !sites.isEmpty, l.hasPrefix("status: ") {
+                sites[sites.count - 1].status = String(l.dropFirst(8))
+            } else if !sites.isEmpty, l == "active site: true" {
+                sites[sites.count - 1].active = true
+            }
+        }
+        return sites
+    }
+
+    // the one the menu is about
+    static func main(_ sites: [CheckPointSite]) -> CheckPointSite? {
+        sites.first { $0.connected } ?? sites.first { $0.changing } ?? sites.first { $0.active } ?? sites.first
+    }
 }

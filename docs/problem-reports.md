@@ -39,7 +39,8 @@ attempt (from the log)` (log lines from the last token dialog on), `User descrip
 | `os_version`, `arch`, `app_version`, `user` | free text |
 | `checkpoint_version` | only when Check Point is installed, like the three below |
 | `checkpoint_paused`, `checkpoint_dont_offer` | `1` / `0`: automatic login is paused; the user does not want to be asked (log lines start with `checkpoint:`) |
-| `checkpoint_off_networks` | how many networks are marked Don't Log In on This Network |
+| `checkpoint_auto_off` | `1` / `0`: Log in automatically is turned off in Settings |
+| `checkpoint_off_networks` | how many networks are the user marked as the office |
 | `run_from` | `app` (probes use the app's permissions) / `terminal` |
 | `watcher_processes` | count; anything but 1 is a problem |
 | `watcher_running` | `yes` / `no` (app only) |
@@ -47,7 +48,7 @@ attempt (from the log)` (log lines from the last token dialog on), `User descrip
 | `app_quarantined`, `app_path`, `app_signature`, `app_copies` | signature: signer name, `ad-hoc`, `unsigned` |
 | `email_configured` | `valid` / `invalid` / `missing`, plus the masked address |
 | `vpn_ip_prefix` | the prefix, or `(any new utun address)` |
-| `auto_reconnect` | `on` / `off`: the menu's Auto-Reconnect switch (log lines start with `auto-reconnect:`) |
+| `auto_reconnect` | `on` / `off`: Reconnect when the VPN drops, in Settings (log lines start with `auto-reconnect:`) |
 | `update_check` | `on` / `off`: the daily check for a newer release on GitHub (Settings) |
 | `latest_version` | newest release found by the app's last update check, with its time, or `unknown` (log lines start with `update:`) |
 | `accessibility` | `granted` / `missing` / `unknown` |
