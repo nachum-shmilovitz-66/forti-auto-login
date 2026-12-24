@@ -9,13 +9,13 @@ handles reports from both platforms. Change the format only together with
 
 ## Zip
 
-`forti-auto-login-report-YYYYMMDD-HHMMSS.zip`, containing one folder of the same name.
+`vpn-auto-login-report-YYYYMMDD-HHMMSS.zip`, containing one folder of the same name.
 
 | File | Contents | macOS source |
 | --- | --- | --- |
 | `summary.txt` | key facts, **Likely causes**, last attempt, user description | computed |
-| `log.txt` | last 3000 lines of the watcher log | `~/Library/Logs/forti-auto-login.log` |
-| `settings.txt` | config file (masked), last used code's issued time, env overrides | `~/.forti-auto-login.conf`, `~/.forti-auto-login.last` |
+| `log.txt` | last 3000 lines of the watcher log | `~/Library/Logs/vpn-auto-login.log` |
+| `settings.txt` | config file (masked), last used code's issued time, env overrides | `~/.vpn-auto-login.conf`, `~/.vpn-auto-login.last` |
 | `permissions.txt` | Accessibility state, live token-dialog probe | `AXIsProcessTrusted`, `token-dialog.applescript find` |
 | `browser.txt` | Chrome profiles (which one is the configured account, JavaScript-from-Apple-Events switch), Gmail tabs (count, and whether each title names the account; titles are not copied, because an open mail puts its subject there), live Gmail probe | Chrome `Local State` and `Preferences`, `gmail-code.applescript` |
 | `vpn-client.txt` | FortiClient's VPN service state, the last 300 lines of its menu bar log (`fortitray.log`), its processes and the UI tree of each Forti* process (text fields masked; VPN user names masked, IPv4 addresses cut to their first two parts, host name removed) | `scutil --nc list`, `tail`, `ps`, `dump-ui.applescript` |
@@ -37,6 +37,9 @@ attempt (from the log)` (log lines from the last token dialog on), `User descrip
 | `created` | ISO-8601 local time with offset |
 | `platform` | `macos` / `windows` |
 | `os_version`, `arch`, `app_version`, `user` | free text |
+| `checkpoint_version` | only when Check Point is installed, like the three below |
+| `checkpoint_paused`, `checkpoint_dont_offer` | `1` / `0`: automatic login is paused; the user does not want to be asked (log lines start with `checkpoint:`) |
+| `checkpoint_off_networks` | how many networks are marked Don't Log In on This Network |
 | `run_from` | `app` (probes use the app's permissions) / `terminal` |
 | `watcher_processes` | count; anything but 1 is a problem |
 | `watcher_running` | `yes` / `no` (app only) |
@@ -81,8 +84,8 @@ user name.
 
 | macOS | Windows equivalent to report under the same key |
 | --- | --- |
-| `~/Library/Logs/forti-auto-login.log` | `%LOCALAPPDATA%\FortiAutoLogin\forti-auto-login.log` |
-| `~/Library/Logs/Forti Auto Login Reports/` | `%LOCALAPPDATA%\FortiAutoLogin\Reports\` |
+| `~/Library/Logs/vpn-auto-login.log` | `%LOCALAPPDATA%\VPNAutoLogin\vpn-auto-login.log` |
+| `~/Library/Logs/VPN Auto Login Reports/` | `%LOCALAPPDATA%\VPNAutoLogin\Reports\` |
 | `accessibility` (TCC grant) | `not_applicable`: UI Automation needs no grant |
 | `ui_automation_probe` | find the token dialog through UI Automation |
 | `login_item` | Startup folder shortcut or `HKCU\...\Run` entry |

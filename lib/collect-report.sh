@@ -7,10 +7,10 @@
 #
 # The zip goes to ~/Downloads (or output-dir). Downloads is privacy-protected,
 # so macOS asks once; if that is refused, it goes to
-# ~/Library/Logs/Forti Auto Login Reports instead.
+# ~/Library/Logs/VPN Auto Login Reports instead.
 #
 # Run by the menu bar app's "Report a Problem…" item, so the probes run with the
-# app's own permissions, or from Terminal via `forti-auto-login.sh --report`.
+# app's own permissions, or from Terminal via `vpn-auto-login.sh --report`.
 # Never collected: codes (masked), passwords, cookies, mail contents. Email
 # addresses are masked to first and last letter plus the domain.
 # The zip layout and the summary keys are a contract shared with the Windows
@@ -23,13 +23,13 @@ set -u
 umask 077
 
 LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOG="${LOG:-$HOME/Library/Logs/forti-auto-login.log}"
-CONF="$HOME/.forti-auto-login.conf"
-STATE="$HOME/.forti-auto-login.last"
+LOG="${LOG:-$HOME/Library/Logs/vpn-auto-login.log}"
+CONF="$HOME/.vpn-auto-login.conf"
+STATE="$HOME/.vpn-auto-login.last"
 CHROME_DATA="$HOME/Library/Application Support/Google/Chrome"
 OUT_DIR="${1:-$HOME/Downloads}"
-FALLBACK_DIR="$HOME/Library/Logs/Forti Auto Login Reports"
-NAME="forti-auto-login-report-$(date '+%Y%m%d-%H%M%S')"
+FALLBACK_DIR="$HOME/Library/Logs/VPN Auto Login Reports"
+NAME="vpn-auto-login-report-$(date '+%Y%m%d-%H%M%S')"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fal-report.XXXXXX")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 R="$WORK/$NAME"
@@ -87,6 +87,15 @@ kv platform macos
 kv os_version "$(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2>/dev/null))"
 kv arch "$(uname -m)"
 kv app_version "${VERSION:-unknown}"
+# Check Point: whether it is there and how the app is set; never the password, and
+# only the number of networks, not which
+CP_APP="/Applications/Endpoint Security VPN.app"
+if [[ -d "$CP_APP" ]]; then
+    kv checkpoint_version "$(defaults read "$CP_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
+    kv checkpoint_paused "$(defaults read com.nshmilovitz.fortiautologin checkPointPaused 2>/dev/null || echo 0)"
+    kv checkpoint_dont_offer "$(defaults read com.nshmilovitz.fortiautologin checkPointDontOffer 2>/dev/null || echo 0)"
+    kv checkpoint_off_networks "$(defaults read com.nshmilovitz.fortiautologin checkPointOffNetworks 2>/dev/null | grep -cE 'router:|domain:')"
+fi
 kv run_from "$([[ -n "${FAL_APP_PATH:-}" ]] && echo app || echo terminal)"
 kv user "$(mask <<< "${USER:0:1}@x" | cut -c1)***"
 
@@ -103,7 +112,7 @@ kv user "$(mask <<< "${USER:0:1}@x" | cut -c1)***"
 
 # ---------------------------------------------------------------- app + watcher
 # top-level watchers only: the script briefly forks copies of itself for $(...)
-WATCHERS="$(ps -axo pid=,ppid=,command= | awk '$3 == "/bin/bash" && /forti-auto-login\.sh --watch$/ {parent[$1] = $2}
+WATCHERS="$(ps -axo pid=,ppid=,command= | awk '$3 == "/bin/bash" && /vpn-auto-login\.sh --watch$/ {parent[$1] = $2}
     END {for (p in parent) if (!(parent[p] in parent)) printf "%s ", p}')"
 NWATCH="$(wc -w <<< "$WATCHERS" | tr -d ' ')"
 kv watcher_processes "$NWATCH"
@@ -118,11 +127,11 @@ SIG="unknown"; COPIES=""
 LOGIN_ITEMS="$(with_timeout 15 osascript -e 'tell application "System Events" to get the name of every login item' 2>&1)"
 # the app's own Open at Login (SMAppService, macOS 13+) is not in System Events' list
 if [[ "${FAL_OPEN_AT_LOGIN:-}" == 1 ]]; then kv login_item "yes (Open at Login)"
-elif [[ "$LOGIN_ITEMS" == *"Forti Auto Login"* ]]; then kv login_item yes
+elif [[ "$LOGIN_ITEMS" == *"VPN Auto Login"* ]]; then kv login_item yes
 elif [[ "$LOGIN_ITEMS" == *"timed out"* ]] || denied "$LOGIN_ITEMS"; then kv login_item unknown
 else
     kv login_item no
-    finding "Forti Auto Login does not open at login, so after a restart nothing handles the dialog until the app is opened. Turn on Open at Login in its menu (macOS 12: System Settings > General > Login Items, add it)."
+    finding "VPN Auto Login does not open at login, so after a restart nothing handles the dialog until the app is opened. Turn on Open at Login in its menu (macOS 12: System Settings > General > Login Items, add it)."
 fi
 {
     section "app bundle"; echo "${APP:-not running from an app bundle}"
@@ -139,11 +148,11 @@ fi
         [[ -n "$c" ]] && echo "$c  (version $(plist_value "$c" CFBundleShortVersionString))"
     done <<< "$COPIES"
     section "processes"
-    ps -axo pid,ppid,etime,command | grep -E 'FortiAutoLogin|forti-auto-login\.sh' | grep -v grep
+    ps -axo pid,ppid,etime,command | grep -E 'VPNAutoLogin|vpn-auto-login\.sh' | grep -v grep
     section "login items"
     echo "$LOGIN_ITEMS"
     section "crash reports"
-    ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i 'FortiAutoLogin' | head -5
+    ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i 'VPNAutoLogin' | head -5
 } > "$R/app.txt" 2>&1
 if [[ -n "$APP" ]]; then
     AUTH="$(codesign -dv --verbose=2 "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
@@ -162,7 +171,7 @@ NCOPIES="$(grep -c . <<< "$COPIES")"
 kv app_copies "$NCOPIES"
 (( NCOPIES > 1 )) && finding "$NCOPIES copies of the app exist (see app.txt). Permissions granted to one copy do not apply to the other; delete the extra copies."
 mkdir -p "$R/crashes"
-ls -t "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i 'FortiAutoLogin' | head -3 | while IFS= read -r f; do
+ls -t "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i 'VPNAutoLogin' | head -3 | while IFS= read -r f; do
     mask < "$HOME/Library/Logs/DiagnosticReports/$f" > "$R/crashes/$f"
 done
 rmdir "$R/crashes" 2>/dev/null
@@ -170,7 +179,7 @@ rmdir "$R/crashes" 2>/dev/null
 # ---------------------------------------------------------------- settings
 EMAIL=""; PREFIX=""; AUTO=""; UPDCHECK=""
 if [[ -f "$CONF" ]]; then
-    while IFS='=' read -r k v; do      # same parsing as forti-auto-login.sh
+    while IFS='=' read -r k v; do      # same parsing as vpn-auto-login.sh
         v="${v%\"}"; v="${v#\"}"
         case "$k" in GMAIL_ACCOUNT) EMAIL="$v" ;; VPN_IP_PREFIX) PREFIX="$v" ;; AUTO_RECONNECT) AUTO="$v" ;; UPDATE_CHECK) UPDCHECK="$v" ;; esac
     done < "$CONF"
@@ -210,8 +219,8 @@ esac
 kv accessibility "$AX"
 kv ui_automation_probe "$UI"
 kv token_dialog_open_now "$([[ "$PROBE" == found:* ]] && echo "yes (${PROBE#found:})" || echo no)"
-[[ "$AX" == missing ]] && finding "Accessibility permission is missing. System Settings > Privacy & Security > Accessibility: enable Forti Auto Login (remove and re-add it if it is already listed), then Restart Watcher."
-[[ "$UI" == denied && "$AX" != missing ]] && finding "Window inspection was refused (Automation of System Events). System Settings > Privacy & Security > Automation: allow Forti Auto Login to control System Events."
+[[ "$AX" == missing ]] && finding "Accessibility permission is missing. System Settings > Privacy & Security > Accessibility: enable VPN Auto Login (remove and re-add it if it is already listed), then Restart Watcher."
+[[ "$UI" == denied && "$AX" != missing ]] && finding "Window inspection was refused (Automation of System Events). System Settings > Privacy & Security > Automation: allow VPN Auto Login to control System Events."
 [[ "$UI" == timeout ]] && finding "Inspecting the FortiClient windows timed out; a pending permission prompt may be waiting for an answer."
 {
     section "Accessibility (AXIsProcessTrusted, from the app)"; echo "${FAL_AX_TRUSTED:-not reported (run from Terminal)}"
@@ -295,9 +304,9 @@ end run
 OSA
     TABS="$(with_timeout 20 osascript "$WORK/tabs.applescript" "${EMAIL:-}" 2>&1)"
     if [[ "$TABS" == *"timed out"* ]]; then kv browser_automation timeout
-        finding "Talking to Chrome timed out; a pending 'Forti Auto Login wants to control Google Chrome' prompt may be waiting."
+        finding "Talking to Chrome timed out; a pending 'VPN Auto Login wants to control Google Chrome' prompt may be waiting."
     elif denied "$TABS"; then kv browser_automation denied
-        finding "Controlling Chrome was refused. System Settings > Privacy & Security > Automation: allow Forti Auto Login to control Google Chrome."
+        finding "Controlling Chrome was refused. System Settings > Privacy & Security > Automation: allow VPN Auto Login to control Google Chrome."
     else kv browser_automation ok
         kv gmail_tabs "$(grep -c '^window ' <<< "$TABS")"
     fi
@@ -325,7 +334,7 @@ kv gmail_probe "$(mask <<< "$GMAIL" | head -1)"
 FC_APP="/Applications/FortiClient.app"
 if [[ -d "$FC_APP" ]]; then kv vpn_client "FortiClient $(plist_value "$FC_APP" CFBundleShortVersionString)"
 else kv vpn_client "FortiClient not found in /Applications"; finding "FortiClient is not installed in /Applications."; fi
-FC_PROCS="$(with_timeout 15 osascript -e 'tell application "System Events" to get name of every process whose name begins with "Forti" and name is not "FortiAutoLogin"' 2>&1)"
+FC_PROCS="$(with_timeout 15 osascript -e 'tell application "System Events" to get name of every process whose name begins with "Forti" and name is not "VPNAutoLogin"' 2>&1)"
 kv vpn_client_processes "$FC_PROCS"
 # the connections the app's menu offers, and FortiClient's VPN service as macOS sees it
 FC_VPN_CONF="/Library/Application Support/Fortinet/FortiClient/conf/vpn.plist"
@@ -343,7 +352,7 @@ fi
     section "FortiClient VPN service (scutil --nc list)"; scutil --nc list 2>&1 | grep -i fortinet
     section "FortiClient menu bar log, last 300 lines ($FC_TRAY_LOG)"
     tail -n 300 "$FC_TRAY_LOG" 2>&1
-    section "processes"; ps -axo pid,etime,comm | grep -i forti | grep -v -e grep -e 'forti-auto-login'
+    section "processes"; ps -axo pid,etime,comm | grep -i forti | grep -v -e grep -e 'vpn-auto-login'
     section "UI of every Forti* process (text field values masked)"
     names=()
     [[ "$UI" == ok && "$FC_PROCS" != *"timed out"* ]] && IFS=',' read -ra names <<< "$FC_PROCS"
@@ -408,7 +417,7 @@ fi
 
 # ---------------------------------------------------------------- summary + zip
 {
-    echo "Forti Auto Login problem report"
+    echo "VPN Auto Login problem report"
     echo "==============================="
     cat "$SUMMARY"
     printf '\nLikely causes\n-------------\n'

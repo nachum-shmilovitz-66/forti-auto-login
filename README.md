@@ -1,6 +1,13 @@
-# FortiClient auto-login (macOS)
+# VPN Auto Login (macOS)
 
-Fills the FortiClient "Token Code" dialog with the code from the `AuthCode: NNNNNN`
+Logs in to FortiClient and Check Point VPN for you, from a shield icon in the menu
+bar. (Until 1.0.6 it was called Forti Auto Login.)
+
+**Check Point Endpoint Security:** fills the password you saved into the login dialog
+and presses Connect; you approve on your phone as usual. See
+[Check Point](#check-point).
+
+**FortiClient:** fills the FortiClient "Token Code" dialog with the code from the `AuthCode: NNNNNN`
 mail in Gmail, clicks OK, and closes the FortiClient window once the VPN is up.
 Connect from the menu bar app (its menu lists FortiClient's connections) and the
 token dialog is kept off-screen while it is filled in; connecting from FortiClient
@@ -9,11 +16,11 @@ not save is still typed by you.
 
 ## Demo
 
-![Forti Auto Login demo](docs/demo.gif)
+![VPN Auto Login demo](docs/demo.gif)
 
 The token dialog appears, fills itself, and the FortiClient window closes once the
 VPN is up. Full-quality recording:
-[demo.mov](https://github.com/nachum-shmilovitz-66/forti-auto-login/releases/download/v1.0.0/demo.mov)
+[demo.mov](https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases/download/v1.0.0/demo.mov)
 
 ## How it works
 
@@ -40,21 +47,47 @@ VPN is up. Full-quality recording:
    focus. It returns the newest `AuthCode` mail issued after the dialog appeared.
 3. The code is typed into the dialog and OK is clicked; the app you were working in
    gets the focus back.
-4. `forti-auto-login.sh` waits until a new `utun` address shows up that was not there
+4. `vpn-auto-login.sh` waits until a new `utun` address shows up that was not there
    when the dialog appeared (any FortiClient connection, not only PreProd), then
    `lib/close-main-window.applescript` closes the FortiClient window. The app keeps
    running in the menu bar. Set `VPN_IP_PREFIX` (e.g. `10.0.`) to require a specific
    subnet instead.
 
-Nothing leaves the machine; no Google API keys, no stored passwords. The only
+Nothing leaves the machine; no Google API keys. The only password stored is the Check
+Point one, in your macOS Keychain and only if you save it. The only
 request out is the menu bar app's update check, which asks GitHub for the latest
 release and sends no data about you (it can be turned off in Settings).
+
+## Check Point
+
+When Check Point's login dialog opens and no password is saved, the app offers to save
+it: **Save & Connect**, **Not Now** or **Don't Ask Again** (Not Now twice counts as Don't
+Ask Again). **Password…** in the menu's Check Point section saves, changes or removes it at any
+time; the item shows only when Check Point is installed.
+
+- With a password saved, the app fills it in and presses Connect. The approval on your
+  phone stays yours. The user name must already be in the dialog (Check Point remembers it).
+- **One try per dialog.** If the login does not go through (the dialog comes back within
+  5 minutes, or is still waiting after 90 seconds), automatic login is paused, so a changed
+  password cannot lock your account. The app then asks, now and
+  each time the dialog opens: enter the password again, or try the saved one again
+  (**Resume Automatic Login** in the menu does the same). (**Show password** in the save window helps against typos.)
+- **Not at the office:** at work, tick **Don't Log In on This Network** in the menu once.
+  Check Point is then left alone on that network, and a notification says so. The network
+  is recognized by the company domain it hands out, or else by its router; a second office
+  network with another router is ticked the same way.
+- If you start typing a password yourself, that dialog is left alone. Nothing is filled
+  in while the screen is locked.
+- The password is an item in your login Keychain ("VPN Auto Login - Check Point") that only
+  this app can read without macOS asking you. It is never written to a file or the log,
+  and it goes only to a process with Check Point's own code signature.
+- Check that your company allows a saved VPN password before you use this.
 
 ## Setup
 
 One setting is required: the email address that receives the AuthCode mail. Enter
 it in the menu bar app under Settings… (opens automatically on first run), or for
-the plain script edit the CONFIG block at the top of `forti-auto-login.sh`:
+the plain script edit the CONFIG block at the top of `vpn-auto-login.sh`:
 
 ```bash
 GMAIL_ACCOUNT=""            # e.g. first.last@example.com
@@ -68,20 +101,20 @@ opened at most once per dialog, and never when a signed-in tab exists.
 ## Usage
 
 ```bash
-./forti-auto-login.sh --watch     # keep running, handles every token dialog
-./forti-auto-login.sh             # one shot: handle the next dialog, then exit
-./forti-auto-login.sh --test-gmail   # prints newest AuthCode from the last 24h
-./forti-auto-login.sh --dump      # prints FortiClient's accessibility tree (debug)
-./forti-auto-login.sh --report    # problem report zip for support (see below)
+./vpn-auto-login.sh --watch     # keep running, handles every token dialog
+./vpn-auto-login.sh             # one shot: handle the next dialog, then exit
+./vpn-auto-login.sh --test-gmail   # prints newest AuthCode from the last 24h
+./vpn-auto-login.sh --dump      # prints FortiClient's accessibility tree (debug)
+./vpn-auto-login.sh --report    # problem report zip for support (see below)
 ```
 
-Log: `~/Library/Logs/forti-auto-login.log`. `FC_DEBUG=1 ./forti-auto-login.sh --test-gmail`
+Log: `~/Library/Logs/vpn-auto-login.log`. `FC_DEBUG=1 ./vpn-auto-login.sh --test-gmail`
 traces every Chrome tab tried. Timing tunables via env:
 `MAIL_TIMEOUT` (120 s), `CONNECT_TIMEOUT` (90 s), `CLOSE_DELAY` (3 s), `DIALOG_POLL` (1.5 s).
 
 ## First run (permissions)
 
-Run `./forti-auto-login.sh --test-gmail` once from Terminal. macOS will ask:
+Run `./vpn-auto-login.sh --test-gmail` once from Terminal. macOS will ask:
 
 - Terminal -> control "System Events" (Automation) — Allow
 - Terminal -> control "Google Chrome" (Automation) — Allow
@@ -98,8 +131,8 @@ the right profile if needed.
 ./make-app.sh
 ```
 
-Compiles `app/FortiAutoLogin.swift` (needs Xcode command line tools) into
-`app/build/Release.noindex/Forti Auto Login.app`: a shield icon in the menu bar that runs the
+Compiles `app/VPNAutoLogin.swift` (needs Xcode command line tools) into
+`app/build/Release.noindex/VPN Auto Login.app`: a shield icon in the menu bar that runs the
 watcher as a child process. The script and `lib/` are copied inside the bundle, so
 the app is self-contained; rerun `make-app.sh` after editing the scripts. The build
 stays inside the project (the `.noindex` folder keeps it out of Spotlight), so the
@@ -137,7 +170,7 @@ makes the app act as 1.0.0 and stop before opening Installer (`defaults delete` 
 key afterwards).
 
 Settings… is a small window for the email address (validated), VPN prefix and the
-daily update check; it writes `~/.forti-auto-login.conf`, which the script sources
+daily update check; it writes `~/.vpn-auto-login.conf`, which the script sources
 after its CONFIG block, and restarts the watcher. Non-technical colleagues never touch the script. The Finder
 icon is FortiClient's own. Grant the same permissions on first launch. The first
 launch also registers the app to open at login (`SMAppService`, macOS 13 and later),
@@ -146,7 +179,7 @@ re-registers itself after it was turned off. On macOS 12, add the app to System
 Settings > General > Login Items by hand. Start by hand:
 
 ```bash
-open -a "Forti Auto Login"
+open -a "VPN Auto Login"
 ```
 
 Quit from the menu bar icon; that also stops the watcher. Do not run the Terminal
@@ -156,9 +189,9 @@ watcher at the same time.
 
 When a login is not filled in, the user picks **Report a Problem…** in the menu bar
 icon, optionally types what happened, and clicks Create Report. After up to a minute
-the zip (`forti-auto-login-report-<date>-<time>.zip`) is in the **Downloads** folder,
+the zip (`vpn-auto-login-report-<date>-<time>.zip`) is in the **Downloads** folder,
 ready to attach to a mail or chat. macOS asks once to let the app use Downloads; if
-that is refused, the zip goes to `~/Library/Logs/Forti Auto Login Reports/` instead
+that is refused, the zip goes to `~/Library/Logs/VPN Auto Login Reports/` instead
 and the app says so. Start with `summary.txt` in it: the key facts and a **Likely causes** list
 (missing permissions, no email set, Chrome profile or JavaScript switch, Gmail
 errors, extra app copies, the outcome of the last attempt).
@@ -168,7 +201,7 @@ the app's own grants. When the app itself does not start, run it from Terminal
 (the checks then use Terminal's permissions):
 
 ```bash
-"/Applications/Forti Auto Login.app/Contents/Resources/forti-auto-login.sh" --report
+"/Applications/VPN Auto Login.app/Contents/Resources/vpn-auto-login.sh" --report
 ```
 
 No codes, passwords, cookies or mail content are collected; email addresses are
@@ -180,7 +213,7 @@ follow.
 ## Installer for colleagues
 
 ```bash
-./make-pkg.sh              # dist/Forti Auto Login <version>.pkg (version from VERSION)
+./make-pkg.sh              # dist/VPN Auto Login <version>.pkg (version from VERSION)
 ./make-pkg.sh --notarize   # also notarize + staple (see script header for setup)
 ```
 
@@ -197,12 +230,13 @@ Apple Silicon only, because the app is built for arm64. From 1.0.5 on the instal
 is notarized and stapled (`./make-pkg.sh --notarize`, keychain profile in
 `NOTARY_PROFILE`, default `rdpilot-notary`), so macOS opens it without the "could not
 be verified" block. The app is signed with the hardened runtime and the Apple Events
-entitlement (`app/FortiAutoLogin.entitlements`).
+entitlement (`app/VPNAutoLogin.entitlements`).
 
 ## Tests
 
 ```bash
 ./tests/run-tests.sh
+./tests/snapshots.sh /tmp/shots   # draws the windows to PNG files and prints the menu
 ```
 
 Offline unit tests of the scripts (config parsing, email check, time limits, Gmail
@@ -212,7 +246,7 @@ drive Chrome, FortiClient or the app. Run them before every release.
 ## Releases
 
 Download the latest installer (.pkg) from
-https://github.com/nachum-shmilovitz-66/forti-auto-login/releases.
+https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases.
 
 | Version | Date       | Notes |
 |---------|------------|-------|
@@ -223,11 +257,12 @@ https://github.com/nachum-shmilovitz-66/forti-auto-login/releases.
 | 1.0.4   | 2026-10-21 | Opens at login by itself (macOS 13+), so it works again after a restart; Open at Login switch in the menu, and the app never re-adds itself after it was turned off; problem reports check Open at Login instead of System Events' login items. |
 | 1.0.5   | 2026-12-20 | Notarized installer. Gmail reading: tabs held by id (a tab closed during the scan no longer fails it), the real cause first ("no Gmail tab signed in as …"), Gmail reopened every 30 s while no tab for the account exists, the working tab and account remembered, each repeated error logged once. Reliability: every script call has a time limit; a crashed watcher restarts by itself; Restart and Quit stop the whole watcher, including a fill in progress; a dialog left off-screen comes back on quit and after a crash; the status reads only the end of the log, which rotates at 1 MB. Security: scripts get a fixed minimal environment; hardened runtime; the code goes only to a Fortinet process and is typed only while FortiClient is in front; updates are checked again right before they open; problem reports leave out VPN user names, host name, full IP addresses and Gmail tab titles; no code digits in the log. Unit tests in `tests/`. |
 | 1.0.6   | 2026-12-24 | The update offer has a View on GitHub button that opens the release's page. Notifications from the app are its own: clicking "Version X is available" opens the update offer instead of Script Editor (macOS asks once whether the app may send notifications). Only one update offer opens at a time. Unit tests for the release page link. |
+| 1.1.0   | 2026-12-24 | New name: VPN Auto Login (was Forti Auto Login); settings, permissions and log move over, and the old app is replaced. Check Point: the password saved in the Keychain is filled into the login dialog and Connect is pressed, with an offer to save it when the dialog opens (with Show password); one try per dialog, then it pauses and asks, so a wrong password cannot lock the account. Automatic Check Point login can be turned off per network, for the office. The menu and Settings have a section for each VPN app. Cmd+V works in the app's text fields. |
 
 To cut a new release: bump the patch number in `VERSION`, then
 
 ```bash
-./make-pkg.sh && gh release create v$(cat VERSION) "dist/Forti Auto Login $(cat VERSION).pkg" --title "Forti Auto Login $(cat VERSION)" --notes "..."
+./make-pkg.sh && gh release create v$(cat VERSION) "dist/VPN Auto Login $(cat VERSION).pkg" --title "VPN Auto Login $(cat VERSION)" --notes "..."
 ```
 
 Add a row to the table above. The app's update check relies on this: the tag is
@@ -248,7 +283,7 @@ asset signed with the same Developer ID team as the app.
   (sender is not checked). A different subject format needs the regex in
   `lib/gmail-parse.js` adjusted.
 - A code is used once: the issued time of the last used mail is kept in
-  `~/.forti-auto-login.last`, so a second dialog never gets the previous code.
+  `~/.vpn-auto-login.last`, so a second dialog never gets the previous code.
 - The Gmail feed only lists **unread** inbox mail. Do not open the AuthCode mails
   before the script reads them (you no longer need to).
 - If FortiClient refuses every connect with "Previous VPN session is not ended"

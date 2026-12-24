@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the installer "dist/Forti Auto Login <version>.pkg": the standard macOS
+# Builds the installer "dist/VPN Auto Login <version>.pkg": the standard macOS
 # setup wizard (Introduction > Read Me > Install > Summary) that quits a running
 # copy, puts the app in /Applications and starts it when it finishes. Pages and
 # install scripts live in installer/macos/. Signed with the keychain's
@@ -16,7 +16,7 @@
 #   xcrun notarytool store-credentials rdpilot-notary --apple-id <your apple id> --team-id 96Y4LX7FVB
 set -eu
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME="Forti Auto Login"
+NAME="VPN Auto Login"
 ID="com.nshmilovitz.fortiautologin"
 VERSION="$(cat "$DIR/VERSION")"
 APP="$DIR/app/build/Release.noindex/$NAME.app"   # built by make-app.sh
@@ -41,7 +41,7 @@ pkgbuild --root "$WORK/root" --component-plist "$WORK/component.plist" --scripts
 for page in welcome readme conclusion; do
     sed "s/@VERSION@/$VERSION/g" "$SRC/$page.html" > "$WORK/resources/$page.html"
 done
-ARCH="$(lipo -archs "$APP/Contents/MacOS/FortiAutoLogin" | tr ' ' ',')"
+ARCH="$(lipo -archs "$APP/Contents/MacOS/VPNAutoLogin" | tr ' ' ',')"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@ID@/$ID/g" -e "s/@ARCH@/$ARCH/g" \
     "$SRC/distribution.xml" > "$WORK/distribution.xml"
 

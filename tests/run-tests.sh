@@ -13,32 +13,32 @@ bad()  { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && pr
 eq()   { [[ "$2" == "$3" ]] && ok "$1" || bad "$1" "want [$3] got [$2]"; }
 fn()   { sed -n "/^$1() {/,/^}/p" "$2"; }   # a function's source from a script
 
-echo "config file (forti-auto-login.sh)"
+echo "config file (vpn-auto-login.sh)"
 mkdir -p "$T/home"
-cat > "$T/home/.forti-auto-login.conf" <<EOF
+cat > "$T/home/.vpn-auto-login.conf" <<EOF
 GMAIL_ACCOUNT="\$(touch $T/pwn1)\`touch $T/pwn2\`a@b.co"
 VPN_IP_PREFIX=10.0;touch $T/pwn3
 PATH=/evil
 EOF
-sed -n '/^GMAIL_ACCOUNT=""/,/^GMAIL_DOMAIN=/p' "$DIR/forti-auto-login.sh" > "$T/parse.sh"
+sed -n '/^GMAIL_ACCOUNT=""/,/^GMAIL_DOMAIN=/p' "$DIR/vpn-auto-login.sh" > "$T/parse.sh"
 echo 'printf "%s\n%s\n%s\n" "$GMAIL_ACCOUNT" "$VPN_IP_PREFIX" "$PATH"' >> "$T/parse.sh"
 out="$(HOME="$T/home" PATH=/usr/bin:/bin /bin/bash "$T/parse.sh" 2>/dev/null)"
 [[ ! -e "$T/pwn1" && ! -e "$T/pwn2" && ! -e "$T/pwn3" ]] && ok "hostile values are never run" || bad "hostile values are never run"
 eq "invalid VPN_IP_PREFIX is dropped" "$(sed -n 2p <<< "$out")" ""
 eq "unknown keys (PATH) are ignored" "$(sed -n 3p <<< "$out")" "/usr/bin:/bin"
-printf 'GMAIL_ACCOUNT="first.last@example.com"\nVPN_IP_PREFIX="10.212."\n' > "$T/home/.forti-auto-login.conf"
+printf 'GMAIL_ACCOUNT="first.last@example.com"\nVPN_IP_PREFIX="10.212."\n' > "$T/home/.vpn-auto-login.conf"
 out="$(HOME="$T/home" /bin/bash "$T/parse.sh" 2>/dev/null)"
 eq "quoted values are read" "$(head -2 <<< "$out" | tr '\n' ' ')" "first.last@example.com 10.212. "
 
 echo "email check"
-eval "$(sed -n '/^valid_email()/p' "$DIR/forti-auto-login.sh")"
+eval "$(sed -n '/^valid_email()/p' "$DIR/vpn-auto-login.sh")"
 for e in first.last@example.com a+b@x.co.uk; do valid_email "$e" && ok "accepts $e" || bad "accepts $e"; done
 for e in "a'b@x.co" 'a\b@x.co' 'a"b@x.co' 'a$(id)@x.co' 'a b@x.co' 'nobody' 'a@x' $'a@x.co\nb'; do
     valid_email "$e" && bad "rejects $(printf %q "$e")" || ok "rejects $(printf %q "$e")"
 done
 
 echo "with_timeout"
-eval "$(fn with_timeout "$DIR/forti-auto-login.sh")"
+eval "$(fn with_timeout "$DIR/vpn-auto-login.sh")"
 out="$(with_timeout 1 sleep 5)"; rc=$?
 eq "kills a hung command after its limit" "$rc:$out" "124:[timed out after 1s]"
 eq "passes the output of a quick command" "$(with_timeout 5 echo hi)" "hi"
@@ -46,7 +46,7 @@ eq "keeps the exit status" "$(with_timeout 5 bash -c 'exit 3'; echo $?)" "3"
 eq "env set before it reaches the command" "$(FOO=bar with_timeout 5 bash -c 'echo $FOO')" "bar"
 
 echo "notify text stays data"
-eval "$(sed -n '/^notify()/p' "$DIR/forti-auto-login.sh")"
+eval "$(sed -n '/^notify()/p' "$DIR/vpn-auto-login.sh")"
 grep -q "item 1 of argv" <<< "$(declare -f notify)" && ok "notify passes the text as an argument" || bad "notify passes the text as an argument"
 
 echo "Gmail feed parsing (lib/gmail-parse.js)"
@@ -95,16 +95,18 @@ eq "VPN user name" "$(mask <<< 'Username: jdoe, Server: x')" "Username: <masked>
 eq "IPv4 keeps two parts" "$(mask_net <<< 'inet 10.212.134.7 gw 192.168.1.1')" "inet 10.212.x.x gw 192.168.x.x"
 eq "host name dropped" "$(mask_net <<< "host $(hostname -s)")" "host <host>"
 
-echo "release page link (releasePage in app/FortiAutoLogin.swift)"
+echo "release page link (releasePage in app/VPNAutoLogin.swift)"
 if command -v swiftc >/dev/null; then
     { echo 'import Foundation'
-      sed -n '/private static func releasePage(/,/^    }$/p' "$DIR/app/FortiAutoLogin.swift" | sed 's/private static func/func/'
+      sed -n '/private static func releasePage(/,/^    }$/p' "$DIR/app/VPNAutoLogin.swift" | sed 's/private static func/func/'
       echo 'let list = URL(string: "https://github.com/o/r/releases")!'
-      echo 'for a in CommandLine.arguments.dropFirst() { print(releasePage(a, list: list).absoluteString) }'
+      echo 'let old = URL(string: "https://github.com/o/old/releases")!'
+      echo 'for a in CommandLine.arguments.dropFirst() { print(releasePage(a, list: list, old: old).absoluteString) }'
     } > "$T/main.swift"
     list="https://github.com/o/r/releases"
     if swiftc -swift-version 5 -o "$T/page" "$T/main.swift" 2>"$T/page.err"; then
         eq "own release page is kept" "$("$T/page" "$list/tag/v1.2.3")" "$list/tag/v1.2.3"
+        eq "the repository's old name too" "$("$T/page" "https://github.com/o/old/releases/tag/v1")" "https://github.com/o/old/releases/tag/v1"
         for u in "http://github.com/o/r/releases/tag/v1" "https://evil.example/o/r/releases/tag/v1" \
                  "https://github.com.evil.example/o/r/releases/tag/v1" "https://github.com@evil.example/o/r/releases/tag/v1" \
                  "https://github.com/x/y/releases/tag/v1" "$list/tag/../../../../x/y" "file:///o/r/releases/tag/v1" ""; do
@@ -117,11 +119,81 @@ else
     echo "  skip  swiftc not installed"
 fi
 
+echo "Check Point rules (app/CheckPointPolicy.swift)"
+if command -v swiftc >/dev/null; then
+    mkdir -p "$T/cp"; cp "$DIR/app/CheckPointPolicy.swift" "$DIR/app/OfficeNetwork.swift" "$T/cp/"
+    cat > "$T/cp/main.swift" <<'SWIFT'
+import Foundation
+let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+var p = CheckPointPolicy()
+func go(_ s: CheckPointPolicy.Seen, _ t: Double, pw: Bool = true, offer: Bool = true, here: Bool = true) -> CheckPointPolicy.Action {
+    p.step(s, now: t0.addingTimeInterval(t), hasPassword: pw, mayOffer: offer, userPresent: here)
+}
+func stepOff(_ t: Double) -> CheckPointPolicy.Action {
+    p.step(.ready, now: t0.addingTimeInterval(t), hasPassword: true, mayOffer: true, userPresent: true, offHere: true)
+}
+func check(_ name: String, _ got: [CheckPointPolicy.Action], _ want: [CheckPointPolicy.Action]) {
+    print((got == want ? "ok" : "bad") + "|" + name)
+}
+check("fills once per dialog", [go(.none, 0), go(.ready, 2), go(.ready, 4), go(.busy, 6), go(.ready, 8)], [.nothing, .fill, .nothing, .nothing, .nothing])
+check("same dialog still open after 90 s pauses, once", [go(.ready, 95), go(.ready, 97)], [.pause, .nothing])
+check("paused: a new dialog is not filled, but asks once", [go(.none, 100), go(.ready, 9000), go(.ready, 9002)], [.nothing, .askPaused, .nothing])
+p.paused = true
+check("paused and declined: silent", [go(.none, 9004), go(.ready, 9006, offer: false)], [.nothing, .nothing])
+p.reset()
+check("resume fills the open dialog", [go(.ready, 9008)], [.fill])
+check("dialog back soon after a try pauses", [go(.none, 9010), go(.ready, 9040), go(.ready, 9042)], [.nothing, .pause, .nothing])
+p = CheckPointPolicy()
+check("a login hours later is filled", [go(.ready, 0), go(.none, 10), go(.ready, 7200)], [.fill, .nothing, .fill])
+p = CheckPointPolicy(paused: false, lastTry: t0)
+check("a restart is not one more try", [go(.ready, 30)], [.pause])
+p = CheckPointPolicy(paused: false, lastTry: t0)
+check("a clock set back is not one more try", [go(.ready, -30)], [.pause])
+p = CheckPointPolicy()
+check("no answer from Check Point does not reset the dialog", [go(.ready, 0), go(.unknown, 2), go(.ready, 4)], [.fill, .nothing, .nothing])
+p = CheckPointPolicy()
+check("user typing: hands off until the next dialog", [go(.typing, 0), go(.ready, 2), go(.none, 4), go(.ready, 6)], [.nothing, .nothing, .nothing, .fill])
+p = CheckPointPolicy()
+check("user typing: no offer either", [go(.typing, 0, pw: false), go(.ready, 2, pw: false)], [.nothing, .nothing])
+p = CheckPointPolicy()
+check("locked screen: waits", [go(.ready, 0, here: false), go(.ready, 2)], [.nothing, .fill])
+p = CheckPointPolicy()
+check("offers to save once per dialog", [go(.ready, 0, pw: false), go(.ready, 2, pw: false), go(.none, 4, pw: false), go(.ready, 6, pw: false)], [.offerSave, .nothing, .nothing, .offerSave])
+p = CheckPointPolicy()
+check("declined: no offer", [go(.ready, 0, pw: false, offer: false)], [.nothing])
+p = CheckPointPolicy()
+check("at the office: says so once, never fills", [stepOff(0), stepOff(2), stepOff(200)], [.sayOff, .nothing, .nothing])
+check("office mark removed with the dialog open: fills", [go(.ready, 202)], [.fill])
+p = CheckPointPolicy(paused: true)
+check("at the office: a paused login does not ask", [stepOff(0), stepOff(2)], [.sayOff, .nothing])
+p = CheckPointPolicy()
+_ = go(.ready, 0); p.notSent()
+check("not sent: same dialog not tried twice, next one is", [go(.ready, 200), go(.none, 202), go(.ready, 204)], [.nothing, .nothing, .fill])
+func same(_ name: String, _ got: String?, _ want: String?) { print((got == want ? "ok" : "bad") + "|" + name) }
+same("office: company domain", OfficeNetwork.id(interface: "en0", domain: "Corp.Example.com.", routerMAC: "AA:BB:CC:00:11:22"), "domain:corp.example.com")
+same("office: no domain, the router", OfficeNetwork.id(interface: "en7", domain: nil, routerMAC: "AA:BB:CC:00:11:22"), "router:aa:bb:cc:00:11:22")
+same("office: a home router's domain identifies nothing", OfficeNetwork.id(interface: "en0", domain: "home", routerMAC: "aa:bb:cc:00:11:22"), "router:aa:bb:cc:00:11:22")
+same("office: VPN tunnels are ignored", OfficeNetwork.id(interface: "utun4", domain: "corp.example.com", routerMAC: nil), nil)
+same("office: nothing to recognize", OfficeNetwork.id(interface: "en0", domain: "", routerMAC: "00:00:00:00:00:00"), nil)
+print((OfficeNetwork.isOff(["router:a", "domain:b.c"], marked: ["domain:b.c"]) && !OfficeNetwork.isOff(["router:a"], marked: ["domain:b.c"]) && !OfficeNetwork.isOff([], marked: ["router:a"]) ? "ok" : "bad") + "|office: only marked networks")
+SWIFT
+    if swiftc -swift-version 5 -o "$T/cp/run" "$T/cp/"*.swift 2>"$T/cp/err"; then
+        while IFS='|' read -r r name; do [[ "$r" == ok ]] && ok "$name" || bad "$name"; done < <("$T/cp/run")
+    else
+        bad "CheckPointPolicy compiles" "$(head -3 "$T/cp/err")"
+    fi
+else
+    echo "  skip  swiftc not installed"
+fi
+# the password must never reach a command line, a file, the log or a notification
+eq "Check Point code starts no program and writes no file" \
+    "$(grep -cE 'Process\(\)|osascript|write\(to|FileHandle|NSPasteboard' "$DIR/app/CheckPoint.swift")" "0"
+
 echo "scripts compile"
 for f in "$DIR"/lib/*.applescript; do
     osacompile -o "$T/c.scpt" "$f" 2>/dev/null && ok "$(basename "$f")" || bad "$(basename "$f")"
 done
-for f in "$DIR/forti-auto-login.sh" "$DIR"/lib/*.sh "$DIR"/make-*.sh "$DIR"/installer/macos/preinstall "$DIR"/installer/macos/postinstall; do
+for f in "$DIR/vpn-auto-login.sh" "$DIR"/lib/*.sh "$DIR"/make-*.sh "$DIR"/installer/macos/preinstall "$DIR"/installer/macos/postinstall; do
     bash -n "$f" && ok "$(basename "$f")" || bad "$(basename "$f")"
 done
 

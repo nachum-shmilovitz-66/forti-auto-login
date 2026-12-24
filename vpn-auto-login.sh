@@ -1,9 +1,9 @@
 #!/bin/bash
 # FortiClient VPN token helper for macOS.
 #
-#   ./forti-auto-login.sh          one shot: wait for the token dialog, fill it, close window
-#   ./forti-auto-login.sh --watch  keep running; handle every token dialog that appears
-#   ./forti-auto-login.sh --report problem report zip for support (lib/collect-report.sh)
+#   ./vpn-auto-login.sh          one shot: wait for the token dialog, fill it, close window
+#   ./vpn-auto-login.sh --watch  keep running; handle every token dialog that appears
+#   ./vpn-auto-login.sh --report problem report zip for support (lib/collect-report.sh)
 #
 # Flow: FortiClient shows "An email message containing a Token Code will be sent..."
 #   -> read newest unread "AuthCode: NNNNNN" mail via the Gmail tab in Chrome
@@ -20,7 +20,7 @@ VPN_IP_PREFIX=""            # optional: tunnel address prefix, e.g. 10.0.
 # ============================================================================
 # Per-user settings written by the menu bar app's Settings window. Parsed, not
 # sourced: only the two known keys, quotes stripped, nothing executed.
-CONF="$HOME/.forti-auto-login.conf"
+CONF="$HOME/.vpn-auto-login.conf"
 if [[ -f "$CONF" ]]; then
     while IFS='=' read -r k v; do
         v="${v%\"}"; v="${v#\"}"
@@ -40,7 +40,7 @@ DIALOG_POLL="${DIALOG_POLL:-1.5}"           # seconds between dialog checks
 MAIL_TIMEOUT="${MAIL_TIMEOUT:-120}"         # seconds to wait for the AuthCode mail
 CONNECT_TIMEOUT="${CONNECT_TIMEOUT:-90}"    # seconds to wait for the tunnel
 CLOSE_DELAY="${CLOSE_DELAY:-3}"             # seconds after connect before closing window
-LOG="${LOG:-$HOME/Library/Logs/forti-auto-login.log}"
+LOG="${LOG:-$HOME/Library/Logs/vpn-auto-login.log}"
 
 # Runs "$@" but kills it after $1 seconds (prints "[timed out after Ns]", returns
 # 124). No `timeout` binary on macOS. A hung System Events or Chrome call
@@ -60,7 +60,7 @@ with_timeout() {
 
 log()    { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG" >&2; }
 # the text goes in as an argument, never into the AppleScript source
-notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "FortiClient auto-login"' -e 'end run' "$1" >/dev/null 2>&1; }
+notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "VPN Auto Login" subtitle "FortiClient"' -e 'end run' "$1" >/dev/null 2>&1; }
 
 AX_WARNED=0
 dialog_present() {
@@ -86,8 +86,8 @@ vpn_up() {
     comm -13 <(printf '%s\n' "$BASELINE" | sort) <(utun_addrs | sort) | grep -q .
 }
 
-STATE="$HOME/.forti-auto-login.last"        # issued time of the last code used
-export FC_TAB_STATE="$HOME/.forti-auto-login.tab"   # id of the Chrome tab that worked last
+STATE="$HOME/.vpn-auto-login.last"        # issued time of the last code used
+export FC_TAB_STATE="$HOME/.vpn-auto-login.tab"   # id of the Chrome tab that worked last
 NO_TAB="ERR:no Gmail tab signed in as"
 OPEN_EVERY=30                               # seconds between attempts to open a Gmail tab
 fetch_code() {   # $1 = since (ISO-8601 UTC); prints the code, or returns 1 (no mail) / 2 (dialog gone)

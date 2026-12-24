@@ -5,7 +5,13 @@
 # logged-in user's copy keeps running until they restart it.
 U="$(stat -f%Su /dev/console)"
 case "$U" in ""|root|loginwindow) U="" ;; esac
-pkill ${U:+-u "$U"} -f "Forti Auto Login.app/Contents/MacOS/FortiAutoLogin" 2>/dev/null
-pkill ${U:+-u "$U"} -f "^/bin/bash .*forti-auto-login\.sh --watch$" 2>/dev/null
+pkill ${U:+-u "$U"} -f "(VPN Auto Login.app/Contents/MacOS/VPNAutoLogin|Forti Auto Login.app/Contents/MacOS/FortiAutoLogin)" 2>/dev/null
+pkill ${U:+-u "$U"} -f "^/bin/bash .*(vpn|forti)-auto-login\.sh --watch$" 2>/dev/null
 sleep 1
+# the app's name until 1.0.6: same app and same id, so it is replaced, not kept beside
+OLD="/Applications/Forti Auto Login.app"
+if [[ "${3:-/}" == "/" && -d "$OLD" && ! -L "$OLD" ]] &&
+   [[ "$(/usr/bin/defaults read "$OLD/Contents/Info" CFBundleIdentifier 2>/dev/null)" == "com.nshmilovitz.fortiautologin" ]]; then
+    rm -rf "$OLD"
+fi
 exit 0

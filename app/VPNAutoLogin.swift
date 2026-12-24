@@ -1,4 +1,4 @@
-// Menu bar wrapper for forti-auto-login.sh.
+// Menu bar wrapper for vpn-auto-login.sh.
 // Shows a shield in the menu bar, runs the watcher as a child process, and
 // offers: a short status (full last log line in its tooltip), FortiClient's VPN
 // connections (Connect to <name> / Disconnect <name>), Open Log, Restart Watcher, Settings,
@@ -27,43 +27,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var watcherRestarts: [Date] = []   // automatic restarts after the watcher died
     private var timer: Timer?
     private var updateTimer: Timer?
+    private lazy var checkPoint = CheckPointLogin(log: { [weak self] in self?.appLog($0) },
+                                                  notify: { [weak self] in self?.notify($0) })
+    private var checkPointItem: NSMenuItem!
+    private var checkPointResumeItem: NSMenuItem!
+    private var checkPointHeader: NSMenuItem!
+    private var checkPointOffItem: NSMenuItem!
+    private var checkPointEnd: NSMenuItem!
     // the script and its lib/ are copied into Contents/Resources by make-app.sh;
     // FALScriptPath in Info.plist can override that for development
     private let scriptPath = (Bundle.main.object(forInfoDictionaryKey: "FALScriptPath") as? String)
-        ?? Bundle.main.path(forResource: "forti-auto-login", ofType: "sh") ?? ""
-    private let logPath = NSString(string: "~/Library/Logs/forti-auto-login.log").expandingTildeInPath
-    private let confPath = NSString(string: "~/.forti-auto-login.conf").expandingTildeInPath
+        ?? Bundle.main.path(forResource: "vpn-auto-login", ofType: "sh") ?? ""
+    private let logPath = NSString(string: "~/Library/Logs/vpn-auto-login.log").expandingTildeInPath
+    private let confPath = NSString(string: "~/.vpn-auto-login.conf").expandingTildeInPath
     private var settingsWindow: NSWindow?
     private let emailField = NSTextField()
     private let errorLabel = NSTextField(labelWithString: "")
     private let prefixField = NSTextField()
     private let updateCheckBox = NSButton(checkboxWithTitle: "Check for updates once a day", target: nil, action: nil)
 
-    func applicationDidFinishLaunching(_ note: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        setIcon(active: false)
+    // Settings, state and log kept their old names until 1.0.6 (Forti Auto Login).
+    // A new file is never overwritten.
+    private func adoptOldFiles() {
+        let fm = FileManager.default, home = NSHomeDirectory()
+        for name in [".%@-auto-login.conf", ".%@-auto-login.last", ".%@-auto-login.tab",
+                     "Library/Logs/%@-auto-login.log", "Library/Logs/%@-auto-login.log.1"] {
+            let old = home + "/" + String(format: name, "forti"), new = home + "/" + String(format: name, "vpn")
+            if fm.fileExists(atPath: old), !fm.fileExists(atPath: new) { try? fm.moveItem(atPath: old, toPath: new) }
+        }
+    }
 
-        let menu = NSMenu()
-        statusLine.isEnabled = false
-        menu.addItem(statusLine)
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Open Log", action: #selector(openLog), keyEquivalent: "l")
-        menu.addItem(withTitle: "Restart Watcher", action: #selector(restartWatcher), keyEquivalent: "r")
-        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-        loginItem = menu.addItem(withTitle: "Open at Login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
-        loginItem.toolTip = "Starts Forti Auto Login when you log in, so it works after a restart."
-        loginItem.isHidden = !loginItemSupported
-        // only shown while the Accessibility grant is missing
-        accessibilityItem = menu.addItem(withTitle: "Grant Accessibility Permission…",
-                                         action: #selector(openAccessibility), keyEquivalent: "")
-        menu.addItem(.separator())
-        reportItem = menu.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
-        updateItem = menu.addItem(withTitle: "Check for Updates…", action: #selector(updatePicked), keyEquivalent: "")
-        menu.addItem(withTitle: "About", action: #selector(showAbout), keyEquivalent: "")
-        menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
-        menu.delegate = self   // menuNeedsUpdate adds the VPN connections below the status
+    // Never shown (a menu bar app has no menu bar of its own), but it is what makes
+    // Cmd+V, Cmd+C, Cmd+X and Cmd+A work in this app's text fields.
+    private func addEditMenu() {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let holder = NSMenuItem()
+        holder.submenu = edit
+        let main = NSMenu()
+        main.addItem(holder)
+        NSApp.mainMenu = main
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        adoptOldFiles()
+        addEditMenu()
+        buildMenu()
         UNUserNotificationCenter.current().delegate = self   // a click on our notification comes here
-        statusItem.menu = menu
         // a hung FortiClient must not freeze this app's Accessibility calls
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
 
@@ -78,12 +91,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         startWatcher()
         registerLoginItemOnce()
         // first run: no email yet -> open Settings right away
-        if !isValidEmail(readConf()["GMAIL_ACCOUNT"] ?? "") {
+        if usesFortiClient && !isValidEmail(readConf()["GMAIL_ACCOUNT"] ?? "") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showSettings() }
         }
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.refresh()
             self?.checkAutoReconnect()
+            if let self = self { self.checkPoint.tick(userPresent: self.userPresent) }
         }
         RunLoop.main.add(t, forMode: .common)   // keeps running while an alert is open
         timer = t
@@ -104,6 +118,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             self?.maybeCheckForUpdate()
         }
         refresh()
+    }
+
+    private func buildMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        setIcon(active: false)
+
+        let menu = NSMenu()
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+        menu.addItem(.separator())
+        // two VPN apps, two sections: FortiClient's is added above this one each time
+        // the menu opens (menuNeedsUpdate), then come the items for the app itself
+        checkPointHeader = sectionTitle("Check Point")
+        menu.addItem(checkPointHeader)
+        checkPointItem = menu.addItem(withTitle: "Password…", action: #selector(checkPointPassword), keyEquivalent: "")
+        checkPointItem.toolTip = "Saves the password in your Keychain; it is filled in when Check Point's login dialog opens."
+        checkPointResumeItem = menu.addItem(withTitle: "Resume Automatic Login", action: #selector(resumeCheckPoint), keyEquivalent: "")
+        checkPointResumeItem.toolTip = "The last automatic login did not go through, so it is paused."
+        checkPointOffItem = menu.addItem(withTitle: "Don't Log In on This Network", action: #selector(toggleCheckPointHere), keyEquivalent: "")
+        checkPointOffItem.toolTip = "Tick it once at the office: Check Point is then left alone whenever this Mac is on that network."
+        checkPointEnd = NSMenuItem.separator()
+        menu.addItem(checkPointEnd)
+        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Open Log", action: #selector(openLog), keyEquivalent: "l")
+        menu.addItem(withTitle: "Restart Watcher", action: #selector(restartWatcher), keyEquivalent: "r")
+        loginItem = menu.addItem(withTitle: "Open at Login", action: #selector(toggleOpenAtLogin), keyEquivalent: "")
+        loginItem.toolTip = "Starts VPN Auto Login when you log in, so it works after a restart."
+        loginItem.isHidden = !loginItemSupported
+        // only shown while the Accessibility grant is missing
+        accessibilityItem = menu.addItem(withTitle: "Grant Accessibility Permission…",
+                                         action: #selector(openAccessibility), keyEquivalent: "")
+        menu.addItem(.separator())
+        reportItem = menu.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
+        updateItem = menu.addItem(withTitle: "Check for Updates…", action: #selector(updatePicked), keyEquivalent: "")
+        menu.addItem(withTitle: "About", action: #selector(showAbout), keyEquivalent: "")
+        menu.addItem(withTitle: "Quit", action: #selector(quit), keyEquivalent: "q")
+        menu.delegate = self   // menuNeedsUpdate adds the VPN connections below the status
+        statusItem.menu = menu
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -159,7 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // leave a running `osascript ... fill` behind, which keeps typing into the
     // dialog while a new watcher starts on the same dialog.
     private func stopWatcher() {
-        var roots = pids(run: "/usr/bin/pgrep", ["-f", "^/bin/bash .*forti-auto-login\\.sh --watch$"])
+        var roots = pids(run: "/usr/bin/pgrep", ["-f", "^/bin/bash .*(vpn|forti)-auto-login\\.sh --watch$"])
         if let w = watcher, w.isRunning { roots.append(w.processIdentifier) }
         watcher = nil
         var all: [Int32] = []
@@ -211,10 +263,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func showAbout() {
         let a = NSAlert()
-        a.messageText = "Forti Auto Login \(appVersion)"
-        a.informativeText = "Connects FortiClient VPN from this menu, fills the email token dialog " +
-            "from Gmail, clicks OK, and closes the FortiClient window once the VPN is up.\n\n" +
-            "Source and releases: github.com/nachum-shmilovitz-66/forti-auto-login" +
+        a.messageText = "VPN Auto Login \(appVersion)"
+        a.informativeText = "Logs in to your VPN apps for you.\n\n" +
+            "FortiClient: connects from the menu, fills in the token code from Gmail and closes FortiClient's window.\n\n" +
+            "Check Point: fills in the password from your Keychain and presses Connect; you approve on your phone.\n\n" +
+            "Source and releases: github.com/nachum-shmilovitz-66/vpn-auto-login" +
             // NSHumanReadableCopyright is written into Info.plist by make-app.sh
             ((Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String).map { "\n\n" + $0 } ?? "")
         a.alertStyle = .informational
@@ -223,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         a.addButton(withTitle: "Open GitHub")
         NSApp.activate(ignoringOtherApps: true)
         if a.runModal() == .alertSecondButtonReturn {
-            NSWorkspace.shared.open(URL(string: "https://github.com/nachum-shmilovitz-66/forti-auto-login/releases")!)
+            NSWorkspace.shared.open(URL(string: "https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases")!)
         }
     }
 
@@ -231,6 +284,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
+    @objc private func checkPointPassword() { checkPoint.askPassword(.menu) }
+    @objc private func toggleCheckPointHere() {
+        let off = !OfficeNetwork.here
+        if OfficeNetwork.mark(off) {
+            appLog("checkpoint: automatic login \(off ? "off" : "on") on this network")
+        } else {
+            alert("This network can't be recognized", "Connect to the network first, then try again.")
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) { return NSMenuItem.sectionHeader(title: title) }
+        let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        i.isEnabled = false
+        return i
+    }
+
+    @objc private func resumeCheckPoint() { checkPoint.resume() }
     @objc private func restartWatcher() { startWatcher(); refresh() }
     @objc private func quit() { NSApp.terminate(nil) }
 
@@ -253,6 +324,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var ownTicks = 0
     private var sawTrayWindow = false                 // FortiClient showed a dialog for this connect
     private var trayQuietSince: Date?                 // since when it shows none and is not connecting
+
+    // someone with only Check Point is never asked for the email address
+    private var usesFortiClient: Bool { !vpnProfiles.isEmpty || !checkPoint.installed }
 
     private var vpnProfiles: [String] {
         guard let profiles = NSDictionary(contentsOfFile: fortiVPNConf)?["Profiles"] as? [String: Any] else { return [] }
@@ -284,6 +358,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loginItem.state = openAtLogin ? .on : .off   // may have changed in System Settings
+        let cp = checkPoint.installed
+        for i in [checkPointHeader, checkPointItem, checkPointOffItem, checkPointEnd] { i?.isHidden = !cp }
+        checkPointResumeItem.isHidden = !cp || !checkPoint.paused
+        checkPointOffItem.state = OfficeNetwork.here ? .on : .off
+        if cp { checkPointHeader.title = "Check Point · " + checkPoint.summary }
         vpnItems.forEach { menu.removeItem($0) }
         vpnItems = []
         let profiles = vpnProfiles
@@ -295,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             i.isEnabled = false
             return i
         }
-        var items: [NSMenuItem] = []
+        var items = [sectionTitle("FortiClient · " + (state == "Connected" ? "connected to \(name)" : state.lowercased()))]
         if let target = connectingTo, state != "Connected" {
             items.append(disabled("Connecting to \(target)…"))
         } else if state == "Connected" {
@@ -353,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             self.appLog("menu: connect failed: \(out)")
             self.stopOwning(connected: false)
             // nobody may be at the Mac for an automatic attempt; the log has it
-            if !auto { self.alert("Could not connect to \(name)", out) }
+            if !auto { self.alert("FortiClient could not connect to \(name)", out) }
         }
     }
 
@@ -364,7 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         runTray(["click-first", "Disconnect "]) { ok, out in
             guard !ok else { return }
             self.appLog("menu: disconnect failed: \(out)")
-            self.alert("Could not disconnect", out)
+            self.alert("FortiClient could not disconnect", out)
         }
     }
 
@@ -776,7 +855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard var r = reconnect else { return }
         if r.tries >= 3 {
             appLog("auto-reconnect: gave up on \(r.name) after 3 tries; connect from the menu")
-            notify("Auto-reconnect gave up on \(r.name)")
+            notify("FortiClient: auto-reconnect gave up on \(r.name)")
             reconnect = nil
             return
         }
@@ -799,7 +878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             DispatchQueue.main.async {
                 guard granted else { self.notifyViaOsascript(text); return }
                 let c = UNMutableNotificationContent()
-                c.title = "Forti Auto Login"
+                c.title = "VPN Auto Login"
                 c.body = text
                 if let kind = kind { c.userInfo = ["kind": kind] }
                 center.add(UNNotificationRequest(identifier: kind ?? UUID().uuidString, content: c, trigger: nil)) { err in
@@ -812,7 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func notifyViaOsascript(_ text: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"Forti Auto Login\"",
+        p.arguments = ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"VPN Auto Login\"",
                        "-e", "end run", text]
         try? p.run()
     }
@@ -847,8 +926,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // new version. The last check's result is kept in the app's defaults
     // (latestVersion, latestVersionChecked), where the problem report reads it.
 
-    private let releasesAPI = URL(string: "https://api.github.com/repos/nachum-shmilovitz-66/forti-auto-login/releases/latest")!
-    private let releasesPage = URL(string: "https://github.com/nachum-shmilovitz-66/forti-auto-login/releases")!
+    private let releasesAPI = URL(string: "https://api.github.com/repositories/1356037978/releases/latest")!   // by id: survives a rename
+    private let releasesPage = URL(string: "https://github.com/nachum-shmilovitz-66/vpn-auto-login/releases")!
+    // the repository's name until 1.0.6; GitHub's answer names it until the rename
+    private let oldReleasesPage = URL(string: "https://github.com/nachum-shmilovitz-66/forti-auto-login/releases")!
 
     // page: the release's own page on GitHub (html_url), for "View on GitHub"
     private struct Release { let version: String, notes: String, pkgURL: URL, sha256: String?, page: URL }
@@ -906,7 +987,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refreshUpdateItem()
         var req = URLRequest(url: releasesAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("Forti-Auto-Login/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("VPN-Auto-Login/\(appVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, resp, err in
             let result = Result { try self.parseRelease(data, resp, err) }
             DispatchQueue.main.async { self.checkFinished(result, manual: manual) }
@@ -930,21 +1011,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard let pkg = assets.first(where: { ($0["name"] as? String)?.hasSuffix(".pkg") == true }),
               let link = (pkg["browser_download_url"] as? String).flatMap({ URL(string: $0) }),
               link.scheme == "https", link.host == "github.com",
-              link.path.hasPrefix(releasesPage.path + "/download/") else {
+              [releasesPage, oldReleasesPage].contains(where: { link.path.hasPrefix($0.path + "/download/") }) else {
             throw UpdateError("Release \(tag) has no installer (.pkg) on GitHub.")
         }
         var sha: String?
         if let d = pkg["digest"] as? String, d.hasPrefix("sha256:") { sha = String(d.dropFirst(7)).lowercased() }
         return Release(version: version, notes: json["body"] as? String ?? "", pkgURL: link, sha256: sha,
-                       page: AppDelegate.releasePage(json["html_url"] as? String, list: releasesPage))
+                       page: AppDelegate.releasePage(json["html_url"] as? String, list: releasesPage, old: oldReleasesPage))
     }
 
     // the release page only when it is this repository's own; else the releases list
     // (tests/run-tests.sh extracts and runs this function)
-    private static func releasePage(_ link: String?, list: URL) -> URL {
+    private static func releasePage(_ link: String?, list: URL, old: URL) -> URL {
         guard let p = link.flatMap({ URL(string: $0) }),
               p.scheme == "https", p.host == "github.com", p.user == nil, p.port == nil,
-              p.path.hasPrefix(list.path + "/tag/"), !p.pathComponents.contains("..") else { return list }
+              [list, old].contains(where: { p.path.hasPrefix($0.path + "/tag/") }), !p.pathComponents.contains("..") else { return list }
         return p
     }
 
@@ -964,7 +1045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 update = nil
                 appLog("update: \(currentVersion) is the latest version")
                 if manual {
-                    info("Forti Auto Login is up to date", "You have \(currentVersion)" + (r.version == currentVersion
+                    info("VPN Auto Login is up to date", "You have \(currentVersion)" + (r.version == currentVersion
                         ? ", the latest version." : "; the latest release on GitHub is \(r.version)."))
                 }
                 break
@@ -1013,7 +1094,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         offerOpen = true
         defer { offerOpen = false }
         let a = NSAlert()
-        a.messageText = "Forti Auto Login \(r.version) is available"
+        a.messageText = "VPN Auto Login \(r.version) is available"
         let notes = releaseNotes(r.notes)
         a.informativeText = "You have \(currentVersion).\n\n" + (notes.isEmpty ? "" : notes + "\n\n") +
             "Install downloads it from GitHub, checks that it is signed by the same developer as " +
@@ -1057,12 +1138,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard status == 200, let tmp = tmp else { throw UpdateError("The download failed (HTTP status \(status)).") }
                 // the temporary file is deleted when this handler returns, so move it now
                 let fm = FileManager.default
-                let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Forti Auto Login")
+                let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("VPN Auto Login")
                 try? fm.removeItem(at: dir)   // earlier downloads
                 // private to this user (0700): nothing else may swap the package
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true,
                                        attributes: [.posixPermissions: 0o700])
-                let pkg = dir.appendingPathComponent("Forti Auto Login \(r.version).pkg")
+                let pkg = dir.appendingPathComponent("VPN Auto Login \(r.version).pkg")
                 try fm.moveItem(at: tmp, to: pkg)
                 do { try self.verifyPackage(pkg, r, team: team) } catch { try? fm.removeItem(at: pkg); throw error }
                 return pkg
@@ -1161,7 +1242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let a = NSAlert()
         a.messageText = "Report a Problem"
         a.informativeText = "Creates a zip file with the log, the settings and checks of the " +
-            "permissions, Chrome and FortiClient that show why the auto-login failed. " +
+            "permissions, Chrome, FortiClient and Check Point that show why the auto-login failed. " +
             "Send it to whoever supports you.\n\n" +
             "It contains no codes, passwords or mail; email addresses are partly masked."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
@@ -1243,7 +1324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    // MARK: settings (~/.forti-auto-login.conf, parsed by the script; never sourced)
+    // MARK: settings (~/.vpn-auto-login.conf, parsed by the script; never sourced)
 
     private func readConf() -> [String: String] {
         var out: [String: String] = [:]
@@ -1258,7 +1339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func writeConf(_ values: [String: String]) {
-        var lines = ["# written by Forti Auto Login Settings; read (not sourced) by forti-auto-login.sh"]
+        var lines = ["# written by VPN Auto Login Settings; read (not sourced) by vpn-auto-login.sh"]
         for key in ["GMAIL_ACCOUNT", "VPN_IP_PREFIX", "AUTO_RECONNECT", "UPDATE_CHECK"] {
             let v = (values[key] ?? "").trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$", with: "")
@@ -1288,7 +1369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func saveSettings() {
         let email = emailField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard isValidEmail(email) else {
+        guard isValidEmail(email) || (email.isEmpty && !usesFortiClient) else {
             showError("Enter a valid email address, e.g. first.last@example.com")
             settingsWindow?.makeFirstResponder(emailField)
             NSSound.beep()
@@ -1330,7 +1411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func buildSettingsWindow() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 200),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "Forti Auto Login Settings"
+        w.title = "VPN Auto Login Settings"
         w.isReleasedWhenClosed = false
 
         let labelWidth: CGFloat = 110, fieldWidth: CGFloat = 320
@@ -1378,16 +1459,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         buttons.alignment = .centerY
         buttons.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
 
+        func heading(_ text: String) -> NSTextField {
+            let t = NSTextField(labelWithString: text)
+            t.font = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
+            return t
+        }
+        let cpButton = NSButton(title: "Password…", target: self, action: #selector(checkPointPassword))
+        let cpNote = note("Filled in when Check Point's login dialog opens. You approve on your phone. " +
+                          "At the office, tick Don't Log In on This Network in the menu.", color: .secondaryLabelColor)
+        let cpViews: [NSView] = checkPoint.installed ? [heading("Check Point"), cpButton, cpNote] : []
+
         let v = NSStackView(views: [
+            heading("FortiClient"),
             row("Email address:", emailField, "first.last@example.com"),
             row("VPN IP prefix:", prefixField, "optional, e.g. 10.0."),
-            hint, updateCheckBox, errorLabel, buttons])
+            hint] + cpViews + [heading("General"), updateCheckBox, errorLabel, buttons])
         v.orientation = .vertical
         v.alignment = .leading
         v.spacing = 10
-        v.setCustomSpacing(16, after: hint)
+        v.setCustomSpacing(18, after: hint)
+        v.setCustomSpacing(18, after: cpNote)
         v.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         v.translatesAutoresizingMaskIntoConstraints = false
+        v.widthAnchor.constraint(equalToConstant: contentWidth + 40).isActive = true   // the same margin left and right
         w.contentView = v
         settingsStack = v
         w.setContentSize(v.fittingSize)
@@ -1414,29 +1508,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                       "tunnel not up", "gave up: dialog closed", "cannot inspect windows"].contains { last.contains($0) }
         // short on purpose: the status sets the menu's width; the full line is in the tooltips
         statusLine.title = !trusted ? "Needs Accessibility permission"
-            : !hasEmail ? "Set your email in Settings"
+            : usesFortiClient && !hasEmail ? "FortiClient: set your email in Settings"
             : !running ? "Stopped"
-            : busy ? "Filling in the code…"
-            : failed ? "Watching · last login failed"
-            : "Watching"
+            : busy ? "FortiClient: filling in the code…"
+            : failed ? "FortiClient: last login failed"
+            : "Watching for VPN logins"
         statusLine.toolTip = last.isEmpty ? nil : last
         setIcon(active: busy || connectingTo != nil)
-        statusItem.button?.toolTip = "Forti Auto Login" + (last.isEmpty ? "" : ": " + last)
+        statusItem.button?.toolTip = "VPN Auto Login" + (last.isEmpty ? "" : ": " + last)
     }
 
     private func setIcon(active: Bool) {
         let name = active ? "lock.shield.fill" : "lock.shield"
-        if let img = NSImage(systemSymbolName: name, accessibilityDescription: "Forti Auto Login") {
+        if let img = NSImage(systemSymbolName: name, accessibilityDescription: "VPN Auto Login") {
             img.isTemplate = true
             statusItem.button?.image = img
         } else {
-            statusItem.button?.title = "F"
+            statusItem.button?.title = "VPN"
         }
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.accessory)
-app.run()
+#if SNAPSHOT
+// tests/snapshots.sh: draws the windows to PNG files and prints the menu, without
+// starting the watcher or touching any setting
+extension AppDelegate {
+    func snapshot(to dir: String) {
+        func save(_ v: NSView, _ name: String) {
+            v.layoutSubtreeIfNeeded()
+            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+            v.cacheDisplay(in: v.bounds, to: r)
+            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+        }
+        buildMenu()
+        menuNeedsUpdate(statusItem.menu!)
+        for i in statusItem.menu!.items where !i.isHidden {
+            print(i.isSeparatorItem ? "----" : (i.state == .on ? "✓ " : "  ") + i.title)
+        }
+        let w = buildSettingsWindow()
+        w.backgroundColor = .windowBackgroundColor
+        emailField.stringValue = "first.last@example.com"
+        if let v = w.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "settings") }
+        for (name, why) in [("offer", CheckPointLogin.Reason.offer), ("refused", .refused), ("paused", .paused), ("menu", .menu)] {
+            let a = checkPoint.passwordAlert(why).alert
+            a.layout()
+            if let v = a.window.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "password-" + name) }
+        }
+    }
+}
+#endif
+
+@main
+enum Main {
+    static func main() {
+        #if SNAPSHOT
+        _ = NSApplication.shared
+        AppDelegate().snapshot(to: CommandLine.arguments[1])
+        exit(0)
+        #else
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+        #endif
+    }
+}
