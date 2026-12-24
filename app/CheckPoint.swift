@@ -106,7 +106,7 @@ final class CheckPointLogin {
 
     // for the menu's section title
     var summary: String {
-        OfficeNetwork.here ? "off on this network" : !hasPassword ? "no password saved" : policy.paused ? "paused" : "automatic login on"
+        OfficeNetwork.place == .office ? "off at the office" : !hasPassword ? "no password saved" : policy.paused ? "paused" : "automatic login on"
     }
 
     private func persist() {
@@ -135,9 +135,14 @@ final class CheckPointLogin {
     private func handle(_ seen: CheckPointPolicy.Seen, _ dialog: Dialog?, _ userPresent: Bool) {
         guard !asking else { return }
         dialogFrame = dialog?.frame
+        var place = Place.outside
+        if seen == .ready {
+            guard let p = OfficeNetwork.freshPlace else { return }   // a later tick has the answer
+            place = p
+        }
         let action = policy.step(seen, now: Date(), hasPassword: hasPassword,
                                  mayOffer: !store.bool(forKey: "checkPointDontOffer"), userPresent: userPresent,
-                                 offHere: seen == .ready && OfficeNetwork.here)
+                                 place: place)
         switch action {
         case .nothing: break
         case .offerSave:
@@ -154,8 +159,15 @@ final class CheckPointLogin {
                 askPassword(.paused)
             }
         case .sayOff:
-            log("checkpoint: login dialog detected; not logging in on this network, as set in the menu")
-            notify("Check Point login detected. Not filled in: automatic login is off on this network.")
+            log("checkpoint: login dialog detected; this Mac is at the office, so nothing is filled in")
+            // said once; after that the menu shows it
+            if !store.bool(forKey: "checkPointSaidOffice") {
+                store.set(true, forKey: "checkPointSaidOffice")
+                notify("You are at the office, so the Check Point password is not filled in.")
+            }
+        case .askPlace:
+            log("checkpoint: login dialog detected, but this network does not tell whether it is the office; asking")
+            askPlace()
         case .askPaused:
             log("checkpoint: login dialog detected, but automatic login is paused; asking")
             askPassword(.paused)
@@ -220,6 +232,34 @@ final class CheckPointLogin {
         return (a, field)
     }
 
+    func placeAlert() -> NSAlert {
+        let a = NSAlert()
+        a.messageText = "Are you at the office?"
+        a.informativeText = "This network does not tell. At the office the Check Point password is not filled in. " +
+            "The answer is remembered for this network."
+        a.addButton(withTitle: "Not at the Office")
+        a.addButton(withTitle: "At the Office")
+        return a
+    }
+
+    private func askPlace() {
+        guard !asking else { return }
+        asking = true
+        defer { asking = false }
+        let a = placeAlert()
+        a.window.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.perform(inModes: [.modalPanel]) { [weak self] in self?.overDialog(a.window) }
+        let office = a.runModal() == .alertSecondButtonReturn
+        if OfficeNetwork.mark(office) { log("checkpoint: the user says this network is \(office ? "" : "not ")the office") }
+        policy.placeAnswered()   // the open dialog is handled at the next tick
+    }
+
+    private func overDialog(_ w: NSWindow) {
+        guard let d = dialogFrame, let primary = NSScreen.screens.first else { return }
+        w.setFrameOrigin(NSPoint(x: d.midX - w.frame.width / 2, y: primary.frame.maxY - d.midY - w.frame.height / 2))
+    }
+
     func askPassword(_ why: Reason) {
         guard !asking else { return }
         asking = true
@@ -231,10 +271,7 @@ final class CheckPointLogin {
         // open on another one and go unnoticed
         a.window.level = .floating
         let place = { [weak self] in
-            guard why != .menu, let d = self?.dialogFrame, let primary = NSScreen.screens.first else { return }
-            let size = a.window.frame.size
-            a.window.setFrameOrigin(NSPoint(x: d.midX - size.width / 2,
-                                            y: primary.frame.maxY - d.midY - size.height / 2))
+            if why != .menu { self?.overDialog(a.window) }
         }
         NSApp.activate(ignoringOtherApps: true)
         while true {

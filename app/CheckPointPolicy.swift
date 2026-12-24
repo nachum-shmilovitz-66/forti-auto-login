@@ -16,7 +16,7 @@ struct CheckPointPolicy {
         case typing       // the dialog with something in the password field
         case ready        // the dialog, waiting for a password
     }
-    enum Action: Equatable { case nothing, offerSave, fill, pause, askPaused, sayOff }
+    enum Action: Equatable { case nothing, offerSave, fill, pause, askPaused, sayOff, askPlace }
 
     static let comesBack: TimeInterval = 300   // a new dialog this soon after a try = the try failed
     static let staysOpen: TimeInterval = 90    // the same dialog still waiting = the try failed
@@ -34,7 +34,7 @@ struct CheckPointPolicy {
     }
 
     mutating func step(_ seen: Seen, now: Date, hasPassword: Bool, mayOffer: Bool, userPresent: Bool,
-                       offHere: Bool = false) -> Action {
+                       place: Place = .outside) -> Action {
         switch seen {
         case .unknown, .busy: return .nothing
         case .none:
@@ -49,10 +49,15 @@ struct CheckPointPolicy {
         case .ready: break
         }
         guard !handsOff, userPresent else { return .nothing }
-        if offHere {   // a network the user marked, such as the office
+        if place == .office {
             guard !saidOff, !triedThis else { return .nothing }
             saidOff = true
             return .sayOff
+        }
+        if place == .unsure, hasPassword, !paused, !triedThis {   // once per dialog; the answer is kept per network
+            guard !offeredThis else { return .nothing }
+            offeredThis = true
+            return .askPlace
         }
         if paused {   // never silent about it: ask, once per dialog
             guard mayOffer, !offeredThis else { return .nothing }
@@ -85,6 +90,9 @@ struct CheckPointPolicy {
     // nothing was sent to the server, so this does not count as a try;
     // the same dialog is still not tried twice
     mutating func notSent() { lastTry = nil }
+
+    // the user told whether this is the office
+    mutating func placeAnswered() { offeredThis = false }
 
     // the user saved a password or picked Resume
     mutating func reset() { self = CheckPointPolicy() }

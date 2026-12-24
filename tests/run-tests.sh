@@ -130,7 +130,7 @@ func go(_ s: CheckPointPolicy.Seen, _ t: Double, pw: Bool = true, offer: Bool = 
     p.step(s, now: t0.addingTimeInterval(t), hasPassword: pw, mayOffer: offer, userPresent: here)
 }
 func stepOff(_ t: Double) -> CheckPointPolicy.Action {
-    p.step(.ready, now: t0.addingTimeInterval(t), hasPassword: true, mayOffer: true, userPresent: true, offHere: true)
+    p.step(.ready, now: t0.addingTimeInterval(t), hasPassword: true, mayOffer: true, userPresent: true, place: .office)
 }
 func check(_ name: String, _ got: [CheckPointPolicy.Action], _ want: [CheckPointPolicy.Action]) {
     print((got == want ? "ok" : "bad") + "|" + name)
@@ -175,7 +175,25 @@ same("office: no domain, the router", OfficeNetwork.id(interface: "en7", domain:
 same("office: a home router's domain identifies nothing", OfficeNetwork.id(interface: "en0", domain: "home", routerMAC: "aa:bb:cc:00:11:22"), "router:aa:bb:cc:00:11:22")
 same("office: VPN tunnels are ignored", OfficeNetwork.id(interface: "utun4", domain: "corp.example.com", routerMAC: nil), nil)
 same("office: nothing to recognize", OfficeNetwork.id(interface: "en0", domain: "", routerMAC: "00:00:00:00:00:00"), nil)
-print((OfficeNetwork.isOff(["router:a", "domain:b.c"], marked: ["domain:b.c"]) && !OfficeNetwork.isOff(["router:a"], marked: ["domain:b.c"]) && !OfficeNetwork.isOff([], marked: ["router:a"]) ? "ok" : "bad") + "|office: only marked networks")
+func place(_ name: String, _ got: Place, _ want: Place) { same("office: " + name, got.rawValue, want.rawValue) }
+place("the company's servers are known here", OfficeNetwork.decide(["router:a"], off: [], on: [], company: true, answers: [.yes]), .office)
+place("office cable, guest Wi-Fi", OfficeNetwork.decide(["router:a", "router:b"], off: [], on: [], company: true, answers: [.no, .yes]), .office)
+place("home", OfficeNetwork.decide(["router:a"], off: [], on: [], company: true, answers: [.no]), .outside)
+place("home, one connection silent", OfficeNetwork.decide(["router:a", "router:b"], off: [], on: [], company: true, answers: [.silent, .no]), .outside)
+place("no answer at all", OfficeNetwork.decide(["router:a"], off: [], on: [], company: true, answers: [.silent]), .unsure)
+place("the user said office", OfficeNetwork.decide(["router:a"], off: ["router:a"], on: [], company: true, answers: [.no]), .office)
+place("the user said not the office", OfficeNetwork.decide(["router:a"], off: [], on: ["router:a"], company: true, answers: [.yes]), .outside)
+place("a choice for another network", OfficeNetwork.decide(["router:a"], off: ["router:b"], on: [], company: true, answers: [.no]), .outside)
+place("a Mac without a company domain never asks", OfficeNetwork.decide(["router:a"], off: [], on: [], company: false, answers: [.silent]), .outside)
+func srv(_ host: String) -> [UInt8] { [0, 0, 0, 100, 1, 133] + host.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0] }
+same("office: a company server", "\(OfficeNetwork.isCompanyServer(srv("DC01.corp.example.com"), domain: "corp.example.com"))", "true")
+same("office: a provider's catch-all server", "\(OfficeNetwork.isCompanyServer(srv("search.provider.net"), domain: "corp.example.com"))", "false")
+same("office: a cut-off record", "\(OfficeNetwork.isCompanyServer([0, 0, 0, 1, 1, 133, 40, 65], domain: "corp.example.com"))", "false")
+p = CheckPointPolicy()
+func unsure(_ t: Double) -> CheckPointPolicy.Action { p.step(.ready, now: t0.addingTimeInterval(t), hasPassword: true, mayOffer: true, userPresent: true, place: .unsure) }
+check("unsure: asks once, fills nothing", [unsure(0), unsure(2), unsure(200)], [.askPlace, .nothing, .nothing])
+p.placeAnswered()
+check("unsure, then not the office: fills", [go(.ready, 202)], [.fill])
 SWIFT
     if swiftc -swift-version 5 -o "$T/cp/run" "$T/cp/"*.swift 2>"$T/cp/err"; then
         while IFS='|' read -r r name; do [[ "$r" == ok ]] && ok "$name" || bad "$name"; done < <("$T/cp/run")

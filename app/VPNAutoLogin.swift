@@ -102,7 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         RunLoop.main.add(t, forMode: .common)   // keeps running while an alert is open
         timer = t
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async { self?.networkUp = path.status == .satisfied }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.networkUp = path.status == .satisfied
+                guard self.checkPoint.installed, self.networkUp, OfficeNetwork.place == nil else { return }
+                OfficeNetwork.check { self.appLog("checkpoint: new network, " + ["office": "this is the office", "outside": "not the office"][$0.rawValue, default: "not clear whether it is the office"]) }
+            }
         }
         pathMonitor.start(queue: .global(qos: .utility))
         // FortiClient disconnects when the Mac sleeps; that counts as a drop
@@ -137,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         checkPointResumeItem = menu.addItem(withTitle: "Resume Automatic Login", action: #selector(resumeCheckPoint), keyEquivalent: "")
         checkPointResumeItem.toolTip = "The last automatic login did not go through, so it is paused."
         checkPointOffItem = menu.addItem(withTitle: "Don't Log In on This Network", action: #selector(toggleCheckPointHere), keyEquivalent: "")
-        checkPointOffItem.toolTip = "Tick it once at the office: Check Point is then left alone whenever this Mac is on that network."
+        checkPointOffItem.toolTip = "Ticked by itself at the office. Your own choice for a network is remembered."
         checkPointEnd = NSMenuItem.separator()
         menu.addItem(checkPointEnd)
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
@@ -286,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
     @objc private func checkPointPassword() { checkPoint.askPassword(.menu) }
     @objc private func toggleCheckPointHere() {
-        let off = !OfficeNetwork.here
+        let off = OfficeNetwork.place != .office
         if OfficeNetwork.mark(off) {
             appLog("checkpoint: automatic login \(off ? "off" : "on") on this network")
         } else {
@@ -361,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let cp = checkPoint.installed
         for i in [checkPointHeader, checkPointItem, checkPointOffItem, checkPointEnd] { i?.isHidden = !cp }
         checkPointResumeItem.isHidden = !cp || !checkPoint.paused
-        checkPointOffItem.state = OfficeNetwork.here ? .on : .off
+        checkPointOffItem.state = OfficeNetwork.place == .office ? .on : .off
         if cp { checkPointHeader.title = "Check Point · " + checkPoint.summary }
         vpnItems.forEach { menu.removeItem($0) }
         vpnItems = []
@@ -1466,7 +1471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         let cpButton = NSButton(title: "Password…", target: self, action: #selector(checkPointPassword))
         let cpNote = note("Filled in when Check Point's login dialog opens. You approve on your phone. " +
-                          "At the office, tick Don't Log In on This Network in the menu.", color: .secondaryLabelColor)
+                          "At the office nothing is filled in.", color: .secondaryLabelColor)
         let cpViews: [NSView] = checkPoint.installed ? [heading("Check Point"), cpButton, cpNote] : []
 
         let v = NSStackView(views: [
@@ -1549,10 +1554,10 @@ extension AppDelegate {
         w.backgroundColor = .windowBackgroundColor
         emailField.stringValue = "first.last@example.com"
         if let v = w.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "settings") }
-        for (name, why) in [("offer", CheckPointLogin.Reason.offer), ("refused", .refused), ("paused", .paused), ("menu", .menu)] {
-            let a = checkPoint.passwordAlert(why).alert
+        for (name, why) in [("offer", CheckPointLogin.Reason.offer), ("refused", .refused), ("paused", .paused), ("place", .menu)] {
+            let a = why == .menu ? checkPoint.placeAlert() : checkPoint.passwordAlert(why).alert
             a.layout()
-            if let v = a.window.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "password-" + name) }
+            if let v = a.window.contentView { v.wantsLayer = true; v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor; save(v, "alert-" + name) }
         }
     }
 }

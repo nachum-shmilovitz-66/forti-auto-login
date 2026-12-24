@@ -72,10 +72,11 @@ time; the item shows only when Check Point is installed.
   password cannot lock your account. The app then asks, now and
   each time the dialog opens: enter the password again, or try the saved one again
   (**Resume Automatic Login** in the menu does the same). (**Show password** in the save window helps against typos.)
-- **Not at the office:** at work, tick **Don't Log In on This Network** in the menu once.
-  Check Point is then left alone on that network, and a notification says so. The network
-  is recognized by the company domain it hands out, or else by its router; a second office
-  network with another router is ticked the same way.
+- **Not at the office:** on a Mac that belongs to a company domain, the app notices by itself that
+  it is at the office, because the network's DNS servers know the company's login servers
+  there. Check Point is then left alone. If a network does not answer, the app asks once
+  and remembers the answer for that network. **Don't Log In on This Network** in the menu
+  shows the result and changes it; on other Macs, tick it once at the office.
 - If you start typing a password yourself, that dialog is left alone. Nothing is filled
   in while the screen is locked.
 - The password is an item in your login Keychain ("VPN Auto Login - Check Point") that only
